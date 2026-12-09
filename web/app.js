@@ -14,7 +14,7 @@
     market: { interval: '4h', fibMode: 'auto', lookback: 100, fibStart: null, fibEnd: null, lastAutoFib: null, data: null, req: 0 },
     ind: { ema: true, fib: true, volume: true, macd: true, rsi: true },
     senti: { channel: 'all', topic: 'all', sentiment: 'all', q: '', optionsReady: false, req: 0 },
-    guard: { baseline: null, defaults: null, current: null },
+    guard: { baseline: null, defaults: null, current: null, mode: 'balanced', appliedMode: 'balanced', req: 0 },
     sql: { queries: [], activeId: null, result: null }
   };
 
@@ -61,6 +61,48 @@
   }
 
   function num(v) { return v === null || v === undefined || v === '' ? null : Number(v); }
+
+  /** SQLite booleans arrive as 0/1; JSON booleans as true/false. */
+  function truthy(v) { return v === true || v === 1 || v === '1' || v === 'true'; }
+
+  /** "p = 0.034" / "p < 0.001" with an optional label (e.g. p_adj). */
+  function pText(p, label) {
+    var k = label || 'p';
+    var v = num(p);
+    if (!BP.isNum(v)) return k + ' = —';
+    return v < 0.001 ? k + ' < 0.001' : k + ' = ' + fmt.num(v, 3);
+  }
+
+  /** Signed percentage-point gap chip, e.g. "+11.6 pp". Positive = 外媒＋社群 heavier. */
+  function gapChip(pp, title) {
+    var v = num(pp);
+    if (!BP.isNum(v)) return '';
+    var cls = Math.abs(v) < 0.05 ? 'gap-zero' : (v > 0 ? 'gap-pos' : 'gap-neg');
+    return '<span class="gap-chip ' + cls + '" title="' + esc(title || '群組內佔比差（外媒＋社群 − 台媒）') + '">' +
+      (v > 0 ? '+' : (v < 0 ? '−' : '±')) + fmt.num(Math.abs(v), 1) + ' pp</span>';
+  }
+
+  /** "近 7 日滾動視窗：YYYY-MM-DD ~ YYYY-MM-DD・n = XX 篇" */
+  function windowText(w) {
+    if (!w || !w.start_date) return '';
+    return '近 ' + (w.window_days || 7) + ' 日滾動視窗：' + w.start_date + ' ~ ' + (w.end_date || '—') +
+      '・n = ' + fmt.num(w.window_posts, 0) + ' 篇';
+  }
+
+  function renderWindowBadge(el, w, extraTitle) {
+    if (!el) return;
+    var txt = windowText(w);
+    if (!txt) { el.hidden = true; el.textContent = ''; return; }
+    el.innerHTML = '<i aria-hidden="true"></i>' + esc(txt);
+    el.title = '統計僅採最新文章日往回 ' + (w.window_days || 7) + ' 日的樣本' + (extraTitle ? '；' + extraTitle : '');
+    el.hidden = false;
+  }
+
+  function fmtDuration(sec) {
+    sec = Math.max(0, Math.ceil(Number(sec) || 0));
+    var m = Math.floor(sec / 60), s = sec % 60;
+    return m ? m + ' 分 ' + (s < 10 ? '0' : '') + s + ' 秒' : s + ' 秒';
+  }
 
   function sentiColor(v) {
     v = Number(v);
@@ -181,35 +223,73 @@
     badge.textContent = st.label + extra;
   }
 
+  var REFRESH_LABEL = '即時爬取最新資料';
+  var cooldownTimer = null;
+
+  /** Keep the refresh button disabled with a live countdown after an HTTP 429. */
+  function startRefreshCooldown(btn, label, seconds) {
+    var until = Date.now() + Math.max(1, Math.ceil(seconds)) * 1000;
+    clearInterval(cooldownTimer);
+    btn.disabled = true;
+    btn.title = '同步冷卻中，倒數結束後即可再次爬取';
+    var tick = function () {
+      var left = Math.ceil((until - Date.now()) / 1000);
+      if (left <= 0) {
+        clearInterval(cooldownTimer);
+        cooldownTimer = null;
+        btn.disabled = false;
+        btn.removeAttribute('title');
+        label.textContent = REFRESH_LABEL;
+        return;
+      }
+      label.textContent = '冷卻中 ' + fmtDuration(left);
+    };
+    tick();
+    cooldownTimer = setInterval(tick, 1000);
+  }
+
   function initRefresh() {
     var btn = $('#btn-refresh');
+    var label = $('.btn-label', btn);
     btn.addEventListener('click', function () {
-      if (btn.getAttribute('aria-busy') === 'true') return;
+      if (btn.getAttribute('aria-busy') === 'true' || cooldownTimer) return;
       btn.setAttribute('aria-busy', 'true');
       btn.disabled = true;
-      var label = $('.btn-label', btn);
-      var prevLabel = label.textContent;
       label.textContent = '爬取中…';
       renderScrapeStatus(null, true);
       var pending = BP.toast('正在抓取 Binance 行情、Fear & Greed、資金費率與各媒體 RSS，約需數十秒…', { title: '即時爬取已啟動', type: 'info', timeout: 0 });
+      var cooldown = 0;
 
       BP.api('/api/scrape/refresh', { method: 'POST' }).then(function (res) {
         pending.close();
-        var ok = res && res.sources_ok, total = res && res.sources_total;
-        var partial = res && res.status === 'partial';
-        var msg = '成功來源 ' + ok + ' / ' + total + (res && res.errors && res.errors.length ? '｜部分錯誤：' + res.errors.slice(0, 2).join('；') : '');
+        res = res || {};
+        var partial = res.status === 'partial';
+        var filtered = Number(res.filtered_out_total) || 0;
+        var msg = '成功來源 ' + res.sources_ok + ' / ' + res.sources_total +
+          (filtered > 0 ? '｜已自動濾除 ' + fmt.num(filtered, 0) + ' 篇非加密雜訊' : '') +
+          (res.errors && res.errors.length ? '｜部分錯誤：' + res.errors.slice(0, 2).join('；') : '');
         BP.toast(msg, { title: partial ? '爬取部分完成' : '爬取完成，資料已更新', type: partial ? 'warning' : 'success', timeout: 7000 });
         return reloadAll();
       }).catch(function (err) {
         pending.close();
-        var p = err && err.payload;
-        var detail = p && BP.isNum(Number(p.sources_ok)) ? '成功來源 ' + p.sources_ok + ' / ' + p.sources_total + '。' : '';
-        BP.toast(detail + (err.message || '未知錯誤'), { title: '爬取失敗', type: 'error', timeout: 9000 });
+        var p = (err && err.payload) || {};
+        if (err && err.status === 429) {
+          cooldown = Number(p.retry_after_seconds) || 60;
+          BP.toast('為保護資料來源 API，兩次同步之間需間隔一段時間。請於 ' + fmtDuration(cooldown) + '後再試，目前顯示的仍是最近一次同步的資料。',
+            { title: '同步冷卻中', type: 'warning', timeout: 6500 });
+        } else if (err && err.status === 409) {
+          BP.toast('另一個同步作業正在執行中（可能由其他分頁或排程觸發），請稍候片刻再重新整理即可看到最新資料。',
+            { title: '爬蟲忙碌中', type: 'info', timeout: 6500 });
+        } else {
+          var detail = BP.isNum(Number(p.sources_ok)) && p.sources_total !== undefined ? '成功來源 ' + p.sources_ok + ' / ' + p.sources_total + '。' : '';
+          BP.toast(detail + ((err && err.message) || '未知錯誤'), { title: '爬取失敗', type: 'error', timeout: 9000 });
+        }
         return loadOverview();
       }).then(function () {
         btn.removeAttribute('aria-busy');
+        if (cooldown > 0) { startRefreshCooldown(btn, label, cooldown); return; }
         btn.disabled = false;
-        label.textContent = prevLabel;
+        label.textContent = REFRESH_LABEL;
       });
     });
   }
@@ -491,6 +571,9 @@
     return BP.api('/api/sentiment?' + BP.qs(params)).then(function (d) {
       if (req !== s.req) return;
       if (full || !state.loaded.sentiment) {
+        renderWindowBadge($('#senti-window'), d.media_window,
+          '資料庫累積共 ' + fmt.num(d.media_window && d.media_window.all_time_posts, 0) + ' 篇，跨通路對比與主題 SOV 只取視窗內樣本');
+        renderWindowBadge($('#topic-window'), d.media_window);
         renderChannelComparison(d.channel_comparison || []);
         renderTopicSov(d.topic_sov || []);
         renderSentiCharts(d);
@@ -587,16 +670,29 @@
     var host = $('#topic-sov');
     if (!rows.length) { host.innerHTML = emptyState('尚無主題資料'); return; }
     var maxSov = Math.max.apply(null, rows.map(function (r) { return Number(r.sov_pct) || 0; }).concat([1]));
+    // One shared scale for all within-group bars so topics stay comparable to each other.
+    var maxShare = Math.max.apply(null, rows.map(function (r) {
+      return Math.max(Number(r.tw_share_pct) || 0, Number(r.global_share_pct) || 0);
+    }).concat([1]));
     host.innerHTML = rows.map(function (r) {
       var tw = Number(r.tw_media_count) || 0, gl = Number(r.global_media_count) || 0, cm = Number(r.community_count) || 0;
       var tot = tw + gl + cm;
+      var twS = Number(r.tw_share_pct) || 0, glS = Number(r.global_share_pct) || 0;
+      var gap = num(r.share_gap_pp);
+      if (!BP.isNum(gap)) gap = glS - twS;
+      var shareTitle = '群組內佔比：台媒 ' + fmt.num(twS, 1) + '%（' + tw + ' 篇）vs 外媒＋社群 ' + fmt.num(glS, 1) + '%（' + (gl + cm) + ' 篇）';
       return '<div class="topic-row">' +
-        '<div class="topic-top"><span class="topic-name">' + esc(r.primary_topic) + '<small>' + fmt.num(r.post_count, 0) + ' 篇</small></span><span class="topic-sov">' + fmt.num(r.sov_pct, 1) + '%</span></div>' +
+        '<div class="topic-top"><span class="topic-name">' + esc(r.primary_topic) + '<small>' + fmt.num(r.post_count, 0) + ' 篇</small></span><span class="topic-sov" title="整體聲量佔比 SOV">' + fmt.num(r.sov_pct, 1) + '%</span></div>' +
         '<div class="topic-bar" aria-hidden="true"><i style="width:' + ((Number(r.sov_pct) || 0) / maxSov * 100) + '%"></i></div>' +
+        '<div class="share-cmp" title="' + esc(shareTitle) + '">' +
+        '<div class="share-cmp-head"><span>群組內佔比</span><span class="share-cmp-txt"><b class="c1">台媒 ' + fmt.num(twS, 1) + '%</b> vs <b class="c2">外媒 ' + fmt.num(glS, 1) + '%</b></span>' + gapChip(gap) + '</div>' +
+        '<div class="share-line"><span class="lbl">台媒</span><span class="track"><i style="width:' + (twS / maxShare * 100) + '%;background:var(--series-1)"></i></span><span class="val">' + fmt.num(twS, 1) + '%</span></div>' +
+        '<div class="share-line"><span class="lbl">外媒＋社群</span><span class="track"><i style="width:' + (glS / maxShare * 100) + '%;background:var(--series-2)"></i></span><span class="val">' + fmt.num(glS, 1) + '%</span></div>' +
+        '</div>' +
         '<div class="topic-meta"><span>情緒</span><span>' + BP.sentiScale(r.avg_sentiment, 120) + sentiValue(r.avg_sentiment) + '</span>' +
-        '<span>分布</span><span class="topic-split" title="台媒 ' + tw + '・外媒 ' + gl + '・社群 ' + cm + '">' +
+        '<span>篇數</span><span class="topic-split" title="台媒 ' + tw + '・外媒 ' + gl + '・社群 ' + cm + '">' +
         (tot ? '<span style="flex:' + tw + ';background:var(--series-1)"></span><span style="flex:' + gl + ';background:var(--series-2)"></span><span style="flex:' + cm + ';background:var(--series-3)"></span>' : '<span style="flex:1;background:var(--surface-3)"></span>') +
-        '</span><span></span><span class="txt-dim">台媒 ' + tw + '・外媒 ' + gl + '・社群 ' + cm + '</span></div></div>';
+        '</span><span></span><span class="txt-dim">原始篇數：台媒 ' + tw + '・外媒 ' + gl + '・社群 ' + cm + '</span></div></div>';
     }).join('');
   }
 
@@ -678,7 +774,8 @@
     return BP.api('/api/analytics').then(function (d) {
       renderRegime(d.regime_matrix || []);
       renderCorrelations(d.correlations || []);
-      renderOpportunities(d.content_opportunities || []);
+      renderOpportunities(d.content_opportunities || [], d.media_window);
+      renderValidation(d.sentiment_validation);
       state.loaded.quant = true;
     }).catch(function (err) {
       $('#regime-table').innerHTML = '<tbody><tr><td>' + errorBlock(err, '統計資料載入失敗') + '</td></tr></tbody>';
@@ -694,15 +791,18 @@
       $('#regime-table').innerHTML = '';
       return;
     }
+    var LOW_TIP = '樣本少於 10 天，平均值容易被單日極端行情拉動，解讀宜保守';
+    var isLow = function (r) { return truthy(r.low_sample_flag); };
     var labels = rows.map(function (r) { return r.sentiment_regime; });
-    var sub = rows.map(function (r) { return 'n = ' + r.sample_days + ' 天'; });
+    var sub = rows.map(function (r) { return 'n = ' + r.sample_days + ' 天' + (isLow(r) ? ' ⚠' : ''); });
     var tip = function (i) {
       var r = rows[i];
-      return '<div class="tt-head">' + esc(r.sentiment_regime) + '</div>' +
+      return '<div class="tt-head">' + esc(r.sentiment_regime) + (isLow(r) ? '<span class="low-pill">⚠ 低樣本</span>' : '') + '</div>' +
         BP.tipRow('樣本天數', fmt.num(r.sample_days, 0)) +
         BP.tipRow('平均 F&G', fmt.num(r.avg_fg_index, 1)) +
         BP.tipRow('平均隔日報酬', fmt.pct(r.avg_next_day_return_pct, 3), null, BP.trendClass(r.avg_next_day_return_pct)) +
-        BP.tipRow('隔日勝率', fmt.num(r.next_day_win_rate_pct, 1) + '%');
+        BP.tipRow('隔日勝率', fmt.num(r.next_day_win_rate_pct, 1) + '%') +
+        (isLow(r) ? '<div class="tt-sep"></div><div class="tt-note">' + esc(LOW_TIP) + '</div>' : '');
     };
     if (retHost.querySelector('.empty-state')) retHost.innerHTML = '';
     if (winHost.querySelector('.empty-state')) winHost.innerHTML = '';
@@ -729,7 +829,9 @@
     };
     $('#regime-table').innerHTML = '<thead><tr><th>情緒區間</th><th class="n">樣本天數</th><th class="n">平均 F&amp;G</th><th class="n">平均當日報酬</th><th class="n">平均隔日報酬</th><th class="n">平均日內振幅</th><th class="n">隔日勝率</th></tr></thead><tbody>' +
       rows.map(function (r) {
-        return '<tr><td><b>' + esc(r.sentiment_regime) + '</b></td>' + td(r.sample_days, 0) + td(r.avg_fg_index, 1) +
+        var low = isLow(r);
+        return '<tr' + (low ? ' class="is-low-sample" title="' + esc(LOW_TIP) + '"' : '') + '><td><b>' + esc(r.sentiment_regime) + '</b>' +
+          (low ? ' <span class="low-pill" title="' + esc(LOW_TIP) + '">⚠ 低樣本</span>' : '') + '</td>' + td(r.sample_days, 0) + td(r.avg_fg_index, 1) +
           td(r.avg_daily_return_pct, 3, true, true) + td(r.avg_next_day_return_pct, 3, true, true) +
           td(r.avg_intraday_range_pct, 2, false, true) + td(r.next_day_win_rate_pct, 1, false, true) + '</tr>';
       }).join('') + '</tbody>';
@@ -746,41 +848,151 @@
     return html + '</div>';
   }
 
+  function corrBadge(c) {
+    if (truthy(c.significant_holm_05)) return '<span class="badge badge-good" title="Holm-Bonferroni 校正後 p_adj < 0.05">✓ 通過 Holm 校正</span>';
+    if (truthy(c.significant_raw_05)) return '<span class="badge badge-warn" title="單次檢定 p < 0.05，但經多重檢定校正後 p_adj ≥ 0.05">△ 單次邊際顯著</span>';
+    return '<span class="badge">未達顯著</span>';
+  }
+
   function renderCorrelations(rows) {
     var host = $('#corr-grid');
     if (!rows.length) { host.innerHTML = emptyState('樣本不足，無法進行統計檢定'); return; }
     host.innerHTML = rows.map(function (c) {
-      var sig = c.significant_05 === true || c.significant_05 === 1 || c.significant_05 === 'true';
+      var n = Number(c.sample_size) || 0;
+      var minN = Number(c.min_sample_size) || 14;
+
+      if (c.insufficient_sample === true || truthy(c.insufficient_sample)) {
+        var prog = BP.clamp(n / minN * 100, 0, 100);
+        return '<article class="card corr-card is-pending">' +
+          '<header class="card-head"><h4 class="card-title">' + esc(c.name) + '</h4>' +
+          '<span class="badge badge-muted">樣本累積中 (n &lt; ' + minN + ')</span></header>' +
+          '<p class="corr-hyp">' + esc(c.hypothesis || '') + '</p>' +
+          '<div class="sample-progress"><div class="sp-head"><span>樣本累積進度</span><b class="num">' + fmt.num(n, 0) + ' / ' + minN + ' 天</b></div>' +
+          '<div class="sp-track" role="progressbar" aria-valuemin="0" aria-valuemax="' + minN + '" aria-valuenow="' + n + '" aria-label="已累積樣本天數"><i style="width:' + prog + '%"></i></div></div>' +
+          '<p class="corr-interp corr-interp-muted">' + esc(c.interpretation || ('樣本累積觀察中（n=' + n + ' < ' + minN + '），統計檢定力不足，暫不做推論檢定。')) + '</p></article>';
+      }
+
+      var m = c.tests_in_family;
       return '<article class="card corr-card">' +
-        '<header class="card-head"><h4 class="card-title">' + esc(c.name) + '</h4>' +
-        '<span class="badge ' + (sig ? 'badge-accent' : '') + '">' + (sig ? '✓ 顯著 p < 0.05' : '未達顯著') + '</span></header>' +
+        '<header class="card-head"><h4 class="card-title">' + esc(c.name) + '</h4>' + corrBadge(c) + '</header>' +
         '<p class="corr-hyp">' + esc(c.hypothesis || '') + '</p>' +
-        '<div class="corr-stats">' +
-        '<div class="corr-stat"><div class="k">樣本數 n</div><div class="v">' + fmt.num(c.sample_size, 0) + '</div><div class="p">天</div></div>' +
-        '<div class="corr-stat"><div class="k">Pearson r</div><div class="v">' + fmt.signed(c.pearson_r, 3) + '</div><div class="p">p = ' + fmt.pValue(c.pearson_p) + '</div></div>' +
-        '<div class="corr-stat"><div class="k">Spearman ρ</div><div class="v">' + fmt.signed(c.spearman_rho, 3) + '</div><div class="p">p = ' + fmt.pValue(c.spearman_p) + '</div></div>' +
+        '<div class="corr-primary">' +
+        '<div class="cp-main"><div class="k">Spearman ρ<span class="tag">主檢定</span></div><div class="v ' + BP.trendClass(c.spearman_rho) + '">' + fmt.signed(c.spearman_rho, 3) + '</div></div>' +
+        '<div class="cp-ps">' +
+        '<div><span>原始</span><b>' + esc(pText(c.spearman_p)) + '</b></div>' +
+        '<div title="Holm-Bonferroni 逐步校正後的 p 值' + (m ? '（同組 m = ' + m + ' 項檢定）' : '') + '"><span>Holm 校正' + (m ? '・m = ' + m : '') + '</span><b class="' + (truthy(c.significant_holm_05) ? 'txt-good' : '') + '">' + esc(pText(c.spearman_p_adj, 'p_adj')) + '</b></div>' +
+        '</div></div>' +
+        '<div class="corr-secondary">' +
+        '<span><span class="k">Pearson r（參考）</span><b class="num">' + fmt.signed(c.pearson_r, 3) + '</b><span class="txt-dim">' + esc(pText(c.pearson_p)) + '</span></span>' +
+        '<span><span class="k">樣本數</span><b class="num">n = ' + fmt.num(n, 0) + '</b><span class="txt-dim">天</span></span>' +
         '</div>' + corrAxis(c.pearson_r, c.spearman_rho) +
-        '<div class="corr-legend"><span><i></i>Pearson r</span><span><i class="rho"></i>Spearman ρ</span></div>' +
+        '<div class="corr-legend"><span><i class="rho"></i>Spearman ρ（主）</span><span><i></i>Pearson r（參考）</span></div>' +
         '<p class="corr-interp">' + esc(c.interpretation || '') + '</p></article>';
     }).join('');
   }
 
-  function renderOpportunities(rows) {
+  function renderOpportunities(rows, w) {
     var host = $('#opp-grid');
     if (!rows.length) { host.innerHTML = emptyState('尚無內容機會資料'); return; }
     host.innerHTML = rows.map(function (o) {
       var tw = Number(o.tw_count) || 0, gl = Number(o.global_and_community_count) || 0;
-      var mx = Math.max(tw, gl, 1);
+      var twS = Number(o.tw_share_pct) || 0, glS = Number(o.global_share_pct) || 0;
+      var mx = Math.max(twS, glS, 1);
+      var gap = num(o.share_gap_pp);
+      if (!BP.isNum(gap)) gap = glS - twS;
+      var lift = num(o.relative_lift);
       return '<article class="card opp-card">' +
         '<header class="card-head"><div class="opp-head-l"><span class="badge badge-accent">' + esc(o.opportunity_type) + '</span>' +
         '<h4 class="card-title">' + esc(o.topic) + '</h4></div>' +
-        '<div class="opp-sov"><strong class="num">' + fmt.num(o.sov_pct, 1) + '%</strong><span>聲量佔比 SOV</span></div></header>' +
+        '<div class="opp-sov"><strong class="num">' + fmt.num(o.sov_pct, 1) + '%</strong><span>整體聲量 SOV</span></div></header>' +
         '<div class="vs">' +
-        '<div class="vs-row"><span>台灣繁中媒體</span><span class="track"><i style="width:' + (tw / mx * 100) + '%;background:var(--series-1)"></i></span><b>' + tw + '</b></div>' +
-        '<div class="vs-row"><span>外媒＋社群</span><span class="track"><i style="width:' + (gl / mx * 100) + '%;background:var(--series-2)"></i></span><b>' + gl + '</b></div>' +
+        '<div class="vs-head"><span>群組內版面佔比（Within-group Share）</span>' + gapChip(gap) +
+        (BP.isNum(lift) ? '<span class="txt-dim" title="外媒＋社群佔比 ÷ 台媒佔比">' + fmt.num(lift, 2) + 'x</span>' : '') + '</div>' +
+        '<div class="vs-row"><span>台灣繁中媒體</span><span class="track"><i style="width:' + (twS / mx * 100) + '%;background:var(--series-1)"></i></span><b>' + fmt.num(twS, 1) + '%<small>（' + tw + '篇）</small></b></div>' +
+        '<div class="vs-row"><span>外媒＋社群</span><span class="track"><i style="width:' + (glS / mx * 100) + '%;background:var(--series-2)"></i></span><b>' + fmt.num(glS, 1) + '%<small>（' + gl + '篇）</small></b></div>' +
         '<div class="vs-row"><span>平均情緒</span><span>' + BP.sentiScale(o.avg_sentiment, 140) + '</span><b class="' + BP.trendClass(Math.abs(Number(o.avg_sentiment)) <= 0.05 ? 0 : o.avg_sentiment) + '">' + fmt.signed(o.avg_sentiment, 2) + '</b></div>' +
         '</div><p class="opp-action">' + esc(o.recommended_action) + '</p></article>';
+    }).join('') + (windowText(w) ? '<p class="opp-foot txt-dim">' + esc(windowText(w)) + '・佔比＝該主題篇數 ÷ 該群組視窗內總篇數</p>' : '');
+  }
+
+  /* ---------------------------------------------------------------- Golden Set validation */
+  var VAL_LABELS = ['bullish', 'neutral', 'bearish'];
+  var LANG_LABEL = { en: '英文', 'zh-TW': '繁中' };
+
+  function pct1(v) { return BP.isNum(num(v)) ? fmt.num(Number(v) * 100, 1) + '%' : '—'; }
+
+  function renderValidation(v) {
+    var host = $('#senti-validation');
+    if (!host) return;
+    if (!v || !v.total) {
+      host.innerHTML = emptyState('尚未找到黃金驗證集檔案（data/sentiment_golden_set.json），暫無法顯示模型驗證結果。');
+      return;
+    }
+    var neg = v.negation_subset;
+    var langs = v.by_language || {};
+    var langHtml = Object.keys(langs).map(function (k) {
+      var l = langs[k];
+      return '<span class="val-lang"><b>' + esc(LANG_LABEL[k] || k) + '</b> ' + pct1(l.accuracy) + '<span class="txt-dim">（n = ' + fmt.num(l.total, 0) + '・F1 ' + fmt.num(l.macro_f1, 3) + '）</span></span>';
     }).join('');
+
+    var kpi = function (k, val, sub) {
+      return '<div class="val-kpi"><div class="k">' + esc(k) + '</div><div class="v num">' + val + '</div>' + (sub ? '<div class="s">' + sub + '</div>' : '') + '</div>';
+    };
+    var kpis = '<div class="val-kpis">' +
+      kpi('驗證樣本數', fmt.num(v.total, 0), '答對 ' + fmt.num(v.correct, 0) + ' 篇・誤判 ' + fmt.num(v.error_count, 0) + ' 篇') +
+      kpi('Accuracy', pct1(v.accuracy), '整體分類準確率') +
+      kpi('Macro-F1', fmt.num(v.macro_f1, 3), '三類 F1 等權平均') +
+      kpi('否定句子集 Accuracy', neg ? pct1(neg.accuracy) : '—', neg ? 'n = ' + fmt.num(neg.total, 0) + '（例：「不會崩盤」）' : '驗證集未標註否定句') +
+      '</div>';
+
+    var pc = v.per_class || {};
+    var prf = '<table class="data-table val-table"><thead><tr><th>類別</th><th class="n">Precision</th><th class="n">Recall</th><th class="n">F1</th><th class="n">樣本</th></tr></thead><tbody>' +
+      VAL_LABELS.map(function (lb) {
+        var r = pc[lb] || {};
+        return '<tr><td>' + BP.sentiBadge(lb) + ' <span class="txt-dim mono">' + lb + '</span></td>' +
+          '<td class="n">' + fmt.num(r.precision, 3) + '</td><td class="n">' + fmt.num(r.recall, 3) + '</td>' +
+          '<td class="n"><b>' + fmt.num(r.f1, 3) + '</b></td><td class="n">' + fmt.num(r.support, 0) + '</td></tr>';
+      }).join('') + '</tbody></table>';
+
+    var cm = v.confusion_matrix || {};
+    var cmMax = 1;
+    VAL_LABELS.forEach(function (a) { VAL_LABELS.forEach(function (b) { cmMax = Math.max(cmMax, Number((cm[a] || {})[b]) || 0); }); });
+    var cmHtml = '<table class="cm-table"><caption class="sr-only">混淆矩陣：列＝人工標註，欄＝模型預測</caption><thead><tr><th class="cm-corner">標註 ＼ 預測</th>' +
+      VAL_LABELS.map(function (b) { return '<th scope="col">' + esc(BP.SENTI[b].label) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      VAL_LABELS.map(function (a) {
+        return '<tr><th scope="row">' + esc(BP.SENTI[a].label) + '</th>' + VAL_LABELS.map(function (b) {
+          var n = Number((cm[a] || {})[b]) || 0;
+          var diag = a === b;
+          var strength = n ? Math.round(12 + n / cmMax * 48) : 0;
+          var bg = n ? 'background:color-mix(in srgb, var(' + (diag ? '--accent' : '--crit') + ') ' + strength + '%, transparent)' : '';
+          return '<td class="' + (diag ? 'is-diag' : 'is-off') + (n ? '' : ' is-zero') + '" style="' + bg + '" title="標註 ' + BP.SENTI[a].label + ' → 預測 ' + BP.SENTI[b].label + '：' + n + ' 篇">' + n + '</td>';
+        }).join('') + '</tr>';
+      }).join('') + '</tbody></table>';
+
+    var errs = v.error_samples || [];
+    var errHtml = errs.length ? '<details class="val-errors"><summary>檢視誤判樣本（顯示 ' + errs.length + ' / ' + fmt.num(v.error_count, 0) + ' 筆）</summary>' +
+      '<ul>' + errs.map(function (e) {
+        var kws = splitKeywords(e.matched_keywords).slice(0, 4);
+        return '<li><div class="ve-top"><span class="kw">' + esc(LANG_LABEL[e.language] || e.language || '—') + '</span>' +
+          (e.category ? '<span class="topic-tag">' + esc(e.category) + '</span>' : '') +
+          '<span class="ve-flow">標註 ' + BP.sentiBadge(e.expected) + ' → 預測 ' + BP.sentiBadge(e.predicted) + '</span>' +
+          '<span class="txt-dim num">score ' + fmt.signed(e.score, 2) + '</span></div>' +
+          '<div class="ve-title">' + esc(e.title || '（無標題）') + '</div>' +
+          '<div class="ve-kw">' + (kws.length ? '命中詞：' + kws.map(function (k) { return '<span class="kw">' + esc(k) + '</span>'; }).join('') : '<span class="txt-dim">未命中任何詞典關鍵字 → 預設判為中性</span>') + '</div></li>';
+      }).join('') + '</ul>' +
+      '<p class="val-limit"><b>詞典法限制（誠實揭露）</b>：本模型依中英文關鍵字權重加總並處理常見否定詞，屬可解釋、零延遲的規則式方法；' +
+      '但無法理解反諷、條件句（「若跌破…才會」）、多重否定、比較句與新興幣圈用語，未收錄詞彙也會被判為中性。' +
+      '誤判樣本會持續回填詞典，並以本驗證集做回歸測試。</p></details>'
+      : '<p class="val-limit txt-dim">驗證集中沒有誤判樣本。</p>';
+
+    host.innerHTML = '<header class="card-head"><div><h3 class="card-title">情緒模型驗證結果</h3>' +
+      '<p class="card-sub">資料集 <span class="mono">' + esc(v.dataset_path || 'golden set') + '</span>・中英雙語人工標註・三分類（偏多／中性／偏空）</p></div>' +
+      (langHtml ? '<div class="val-langs">' + langHtml + '</div>' : '') + '</header>' +
+      kpis +
+      '<div class="val-grid">' +
+      '<figure class="val-fig"><figcaption>各類別 Precision／Recall／F1</figcaption><div class="table-wrap">' + prf + '</div></figure>' +
+      '<figure class="val-fig"><figcaption>混淆矩陣（列＝人工標註・欄＝模型預測）</figcaption>' + cmHtml + '</figure>' +
+      '</div>' + errHtml;
   }
 
   /* ================================================================ Panel 4: guardrails */
@@ -801,31 +1013,71 @@
       { key: 'media_divergence_yellow', label: '落差黃燈門檻', unit: '分', step: '0.01' }] }
   ];
 
+  var DEFAULT_POLICY = 'balanced';
+  var POLICY_SHORT = {
+    balanced: '平衡抗疲乏模式（預設・≥2紅才紅）',
+    strict: '嚴格合規模式（任1紅即紅）'
+  };
+
+  function setPolicyMode(mode) {
+    state.guard.mode = mode;
+    setSeg($('#seg-policy'), mode);
+  }
+
+  /** Re-enable the evaluate controls; called by whichever request (or reset) wins. */
+  function settleEvaluateUi() {
+    var btn = $('#btn-evaluate');
+    btn.disabled = false;
+    btn.removeAttribute('aria-busy');
+    $('#backtest').classList.remove('is-loading');
+  }
+
   function initGuardrails() {
     var form = $('#threshold-form');
+    setPolicyMode(DEFAULT_POLICY);
+    bindSeg($('#seg-policy'), function (v) {
+      state.guard.mode = v;
+      evaluateThresholds();
+    });
     form.addEventListener('submit', function (e) { e.preventDefault(); evaluateThresholds(); });
     form.addEventListener('input', function (e) {
       if (e.target.matches('input[data-key]')) markModified();
     });
     $('#btn-reset-th').addEventListener('click', function () {
+      state.guard.req++; // drop any in-flight evaluation
+      settleEvaluateUi();
       fillThresholds(state.guard.defaults || {});
+      setPolicyMode(DEFAULT_POLICY);
+      state.guard.appliedMode = DEFAULT_POLICY;
+      state.guard.current = null;
       showInlineError($('#threshold-error'), null);
-      if (state.guard.baseline) renderGuardrails(state.guard.baseline, false);
-      $('#threshold-status').textContent = '已重設為預設門檻';
+      var b = state.guard.baseline;
+      if (b && b.backtest) renderGuardrails(b, false);
+      else loadGuardrails();
+      $('#threshold-status').textContent = '已重設為預設模式（平衡）與預設門檻';
     });
   }
 
   function loadGuardrails() {
-    return BP.api('/api/guardrails').then(function (g) {
+    var req = ++state.guard.req;
+    return BP.api('/api/guardrails?' + BP.qs({ policy_mode: DEFAULT_POLICY })).then(function (g) {
+      if (req !== state.guard.req) return;
       state.guard.baseline = g;
       state.guard.defaults = Object.assign({}, g.thresholds || {});
+      state.guard.current = null;
+      setPolicyMode(g.policy_mode || DEFAULT_POLICY);
+      state.guard.appliedMode = state.guard.mode;
       buildThresholdFields();
       fillThresholds(state.guard.defaults);
       renderGuardrails(g, false);
       state.loaded.guardrails = true;
     }).catch(function (err) {
+      if (req !== state.guard.req) return;
       $('#checks-grid').innerHTML = errorBlock(err, '閘門資料載入失敗');
+      $('#backtest').innerHTML = errorBlock(err, '歷史回測載入失敗');
       BP.toast(err.message, { title: '閘門資料載入失敗', type: 'error' });
+    }).then(function () {
+      if (req === state.guard.req) settleEvaluateUi();
     });
   }
 
@@ -873,27 +1125,47 @@
     $('#threshold-status').textContent = count ? '已修改 ' + count + ' 項門檻（尚未評估）' : '';
   }
 
+  /** True when any threshold input differs from the server defaults. */
+  function thresholdsCustomized(th) {
+    var defs = state.guard.defaults || {};
+    return Object.keys(th).some(function (k) { return th[k] !== null && defs[k] !== undefined && Number(th[k]) !== Number(defs[k]); });
+  }
+
   function evaluateThresholds() {
     var btn = $('#btn-evaluate');
     var th = readThresholds();
+    var mode = state.guard.mode || DEFAULT_POLICY;
     var bad = Object.keys(th).filter(function (k) { return th[k] !== null && !isFinite(th[k]); });
-    if (bad.length) { showInlineError($('#threshold-error'), '請輸入有效數字：' + bad.join('、')); return; }
+    if (bad.length) {
+      showInlineError($('#threshold-error'), '請輸入有效數字：' + bad.join('、'));
+      setPolicyMode(state.guard.appliedMode); // keep the switch in sync with what is rendered
+      return;
+    }
     Object.keys(th).forEach(function (k) { if (th[k] === null) delete th[k]; });
+    var custom = thresholdsCustomized(th);
+    var req = ++state.guard.req;
     btn.disabled = true;
     btn.setAttribute('aria-busy', 'true');
-    BP.api('/api/guardrails/evaluate', { method: 'POST', body: { thresholds: th } }).then(function (g) {
+    $('#backtest').classList.add('is-loading');
+    $('#threshold-status').textContent = '正在以「' + POLICY_SHORT[mode] + '」重新評估並回測…';
+    BP.api('/api/guardrails/evaluate', { method: 'POST', body: { policy_mode: mode, thresholds: th } }).then(function (g) {
+      if (req !== state.guard.req) return;
       showInlineError($('#threshold-error'), null);
       state.guard.current = g;
-      renderGuardrails(g, true);
+      state.guard.appliedMode = g.policy_mode || mode;
+      setPolicyMode(state.guard.appliedMode);
+      renderGuardrails(g, custom);
       var changed = diffCount(g);
-      $('#threshold-status').textContent = '已以自訂門檻評估・' + (changed ? changed + ' 條規則燈號與預設不同' : '燈號與預設門檻一致');
-      BP.toast('綜合狀態：' + (g.overall_label || '—'), { title: '閘門已重新評估', type: g.overall_status === 'red' ? 'warning' : 'success', timeout: 3500 });
+      $('#threshold-status').textContent = POLICY_SHORT[state.guard.appliedMode] + '・' +
+        (custom ? '自訂門檻・' + (changed ? changed + ' 條規則燈號與預設不同' : '燈號與預設門檻一致') : '預設門檻');
+      BP.toast('綜合狀態：' + (g.overall_label || '—'), { title: '閘門已重新評估・' + (state.guard.appliedMode === 'strict' ? '嚴格模式' : '平衡模式'), type: g.overall_status === 'red' ? 'warning' : 'success', timeout: 3500 });
     }).catch(function (err) {
+      if (req !== state.guard.req) return;
       showInlineError($('#threshold-error'), err.message);
+      setPolicyMode(state.guard.appliedMode);
       $('#threshold-status').textContent = '';
     }).then(function () {
-      btn.disabled = false;
-      btn.removeAttribute('aria-busy');
+      if (req === state.guard.req) settleEvaluateUi();
     });
   }
 
@@ -916,7 +1188,12 @@
       '<div class="traffic" aria-hidden="true"><span class="bulb r' + (st === 'red' ? ' on' : '') + '"></span><span class="bulb y' + (st === 'yellow' ? ' on' : '') + '"></span><span class="bulb g' + (st === 'green' ? ' on' : '') + '"></span></div>' +
       '<div><div class="signal-eyebrow">Overall Push Signal・' + esc((BP.STATUS[st] || {}).label || st) + '</div>' +
       '<div class="signal-label">' + esc(g.overall_label || '—') + '</div>' +
-      '<div class="signal-note">' + (compare ? '以自訂門檻模擬評估結果（與預設門檻差異已標示於下方規則卡片）' : '依預設門檻評估・任一紅燈即整體轉為紅燈') + '</div></div>' +
+      '<div class="signal-note">' +
+      '<span class="policy-chip" data-mode="' + esc(g.policy_mode || '') + '">' + esc(g.policy_mode === 'strict' ? '嚴格模式' : '平衡模式') + '</span>' +
+      esc(g.policy_label || '') +
+      (compare ? '<span class="sep">・</span>以自訂門檻模擬（與預設門檻差異已標示於下方規則卡片）' : '<span class="sep">・</span>預設門檻') + '</div>' +
+      (windowText(g.media_window) ? '<div class="signal-note signal-window">輿情分歧規則採' + esc(windowText(g.media_window)) + '</div>' : '') +
+      '</div>' +
       '<div class="signal-counts">' +
       '<div class="signal-count c-red"><strong>' + (g.red_count || 0) + '</strong><span>紅燈</span></div>' +
       '<div class="signal-count c-yellow"><strong>' + (g.yellow_count || 0) + '</strong><span>黃燈</span></div>' +
@@ -937,6 +1214,86 @@
     }).join('') : emptyState('尚無規則檢查結果');
 
     renderPlaybook(g);
+    renderBacktest(g.backtest, g.policy_mode);
+  }
+
+  /* ---------------------------------------------------------------- 180-day guardrail backtest */
+  var BT_ORDER = ['red', 'yellow', 'green'];
+  var FATIGUE = {
+    healthy: { label: '低疲乏風險', badge: 'badge-good' },
+    moderate: { label: '中度警戒頻率', badge: 'badge-warn' },
+    high: { label: '易引發告警疲乏', badge: 'badge-crit' }
+  };
+
+  function btStack(regimes) {
+    regimes = regimes || {};
+    var seg = BT_ORDER.map(function (k) {
+      var s = Number((regimes[k] || {}).share_pct) || 0;
+      return s > 0 ? '<span class="bt-seg bt-' + k + '" style="flex:' + s + '" title="' + BP.STATUS[k].label + ' ' + fmt.num(s, 1) + '%"></span>' : '';
+    }).join('');
+    return '<div class="bt-stack" aria-hidden="true">' + (seg || '<span class="bt-seg" style="flex:1;background:var(--surface-3)"></span>') + '</div>' +
+      '<div class="bt-shares">' + BT_ORDER.map(function (k) {
+        var r = regimes[k] || {};
+        return '<span class="bt-share s-' + k + '"><i></i>' + BP.STATUS[k].label + ' <b class="num">' + fmt.num(r.share_pct, 1) + '%</b><small>' + fmt.num(r.days, 0) + ' 天</small></span>';
+      }).join('') + '</div>';
+  }
+
+  function btPolicyCol(sum, key, active) {
+    if (!sum) return '';
+    var fat = FATIGUE[sum.fatigue_level] || { label: sum.fatigue_level || '—', badge: '' };
+    return '<div class="bt-col' + (active ? ' is-active' : '') + '">' +
+      '<div class="bt-col-head"><span class="bt-col-name">' + esc(POLICY_SHORT[key] || key) + '</span>' +
+      (active ? '<span class="badge badge-accent">● 目前模式</span>' : '') + '</div>' +
+      btStack(sum.regimes) +
+      '<div class="bt-fatigue"><span class="badge ' + fat.badge + '">' + esc(fat.label) + '</span><span>' + esc(sum.fatigue_note || '') + '</span></div></div>';
+  }
+
+  function mwBadge(p) {
+    var v = num(p);
+    if (!BP.isNum(v)) return '<span class="badge">樣本不足</span>';
+    return v < 0.05 ? '<span class="badge badge-good">✓ p &lt; 0.05 顯著</span>' : '<span class="badge">未達顯著</span>';
+  }
+
+  function renderBacktest(bt, mode) {
+    var host = $('#backtest');
+    if (!host) return;
+    if (!bt) { host.innerHTML = emptyState('歷史回測資料載入中…'); return; }
+    if (!bt.total_days) {
+      host.innerHTML = '<header class="card-head"><div><h3 class="card-title">近 180 天歷史回測與告警疲乏檢驗（Guardrail Backtest）</h3></div></header>' +
+        emptyState('尚無足夠的已收盤日 K 與 Fear & Greed 歷史資料可供回測。');
+      return;
+    }
+    var activeKey = bt.active_mode || mode || DEFAULT_POLICY;
+    var comp = bt.comparison || {};
+    var act = bt.active || comp[activeKey] || {};
+    var regimes = act.regimes || {};
+    var mw = act.mann_whitney || {};
+
+    var cell = function (v, d, suffix) { return '<td class="n">' + (BP.isNum(num(v)) ? fmt.num(v, d) + (suffix || '') : '—') + '</td>'; };
+    var table = '<div class="table-wrap"><table class="data-table bt-table"><thead><tr>' +
+      '<th>燈號</th><th class="n">觸發天數</th><th class="n">佔比</th><th class="n">隔日平均絕對報酬</th><th class="n">隔日 |報酬| ≥ 4% 機率</th><th class="n">隔日平均日內振幅</th>' +
+      '</tr></thead><tbody>' + BT_ORDER.map(function (k) {
+        var r = regimes[k] || {};
+        return '<tr data-status="' + k + '"><td>' + BP.lightPill(k) + '</td>' +
+          '<td class="n">' + fmt.num(r.days, 0) + (BP.isNum(num(r.eval_days)) && r.eval_days !== r.days ? '<small class="txt-dim">（可評估 ' + r.eval_days + '）</small>' : '') + '</td>' +
+          cell(r.share_pct, 1, '%') + cell(r.avg_next_abs_return_pct, 2, '%') + cell(r.tail_move_4pct_rate, 1, '%') + cell(r.avg_next_range_pct, 2, '%') + '</tr>';
+      }).join('') + '</tbody></table></div>';
+
+    var mwHtml = '<div class="bt-mw">' +
+      '<div class="bt-mw-head"><strong>Mann-Whitney U 單尾檢定</strong><span class="txt-dim">H₁：紅燈日的隔日波動 &gt; 非紅燈日・紅燈 n = ' + fmt.num(mw.n_red, 0) + '／非紅燈 n = ' + fmt.num(mw.n_non_red, 0) + '</span></div>' +
+      '<div class="bt-mw-tests">' +
+      '<div class="bt-mw-test"><span class="k">隔日絕對報酬</span><b class="num">' + esc(pText(mw.p_value_abs_return)) + '</b>' + mwBadge(mw.p_value_abs_return) + '</div>' +
+      '<div class="bt-mw-test"><span class="k">隔日日內振幅</span><b class="num">' + esc(pText(mw.p_value_range)) + '</b>' + mwBadge(mw.p_value_range) + '</div>' +
+      '</div>' +
+      (mw.interpretation ? '<p class="bt-mw-interp">' + esc(mw.interpretation) + '</p>' : '') + '</div>';
+
+    host.innerHTML = '<header class="card-head"><div><h3 class="card-title">近 180 天歷史回測與告警疲乏檢驗（Guardrail Backtest）</h3>' +
+      '<p class="card-sub">' + esc(bt.coverage_note || '') + '</p></div>' +
+      '<span class="window-badge window-badge-sm"><i aria-hidden="true"></i>' + esc((bt.start_date || '—') + ' ~ ' + (bt.end_date || '—')) + '・' + fmt.num(bt.total_days, 0) + ' 個已收盤日</span></header>' +
+      '<h4 class="bt-sub">平衡 vs 嚴格模式：燈號觸發率比較<span>同一組門檻、同一段歷史，只差在整體燈號的彙總規則</span></h4>' +
+      '<div class="bt-compare">' + btPolicyCol(comp.balanced, 'balanced', activeKey === 'balanced') + btPolicyCol(comp.strict, 'strict', activeKey === 'strict') + '</div>' +
+      '<h4 class="bt-sub">紅／黃／綠燈隔日風險實測表<span>目前模式：' + esc(POLICY_SHORT[activeKey] || activeKey) + '</span></h4>' +
+      table + mwHtml;
   }
 
   function renderPlaybook(g) {

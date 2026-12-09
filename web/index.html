@@ -167,7 +167,10 @@
           <p class="eyebrow">02 · Media &amp; Topic Sentiment</p>
           <h2 class="section-title">跨通路輿情雷達</h2>
         </div>
-        <p class="section-note">情緒分數範圍 −1（偏空）~ +1（偏多）｜<span class="txt-up">偏多 ▲</span>・中性 ●・<span class="txt-down">偏空 ▼</span></p>
+        <div class="section-aside">
+          <span class="window-badge" id="senti-window" hidden></span>
+          <p class="section-note">情緒分數範圍 −1（偏空）~ +1（偏多）｜<span class="txt-up">偏多 ▲</span>・中性 ●・<span class="txt-down">偏空 ▼</span></p>
+        </div>
       </div>
 
       <div class="grid-2-1">
@@ -189,8 +192,9 @@
           <header class="card-head">
             <div>
               <h3 class="card-title">熱門議題聲量佔比（Topic SOV）</h3>
-              <p class="card-sub">長條＝SOV %｜色條＝平均情緒｜分布＝台媒／外媒／社群篇數</p>
+              <p class="card-sub">長條＝整體 SOV %｜群組內佔比＝該主題佔「台媒」與「外媒＋社群」各自總篇數的比例（各用自己的分母，消除 RSS 篇數規模偏差）｜pp＝外媒＋社群 − 台媒</p>
             </div>
+            <span class="window-badge window-badge-sm" id="topic-window" hidden></span>
           </header>
           <div class="topic-list" id="topic-sov"></div>
         </article>
@@ -265,7 +269,7 @@
           <p class="eyebrow">03 · Quant &amp; Content Strategy</p>
           <h2 class="section-title">統計檢定與內容策略</h2>
         </div>
-        <p class="section-note">以 SQL 視窗函數彙整、Python scipy 進行 Pearson／Spearman 檢定（α = 0.05）</p>
+        <p class="section-note">Spearman 為主檢定 + Holm-Bonferroni 多重檢定校正（已收盤日 K，近 180 日）・α = 0.05</p>
       </div>
 
       <article class="card">
@@ -296,15 +300,21 @@
 
       <div class="block-head">
         <h3 class="block-title">Python 統計檢定卡片</h3>
-        <p class="block-sub">Pearson r 衡量線性關係，Spearman ρ 衡量單調排序關係；任一 p &lt; 0.05 即標示為顯著</p>
+        <p class="block-sub">以 Spearman ρ（單調排序關係，對極端值穩健）為主檢定、Pearson r 為參考；整組檢定經 Holm-Bonferroni 校正後 p_adj &lt; 0.05 才算顯著，n &lt; 14 暫不推論</p>
       </div>
       <div class="corr-grid" id="corr-grid"></div>
 
       <div class="block-head">
         <h3 class="block-title">內容行銷機會雷達</h3>
-        <p class="block-sub">對照各主題在台媒與外媒／社群的覆蓋落差和情緒偏向，整理出優先選題方向</p>
+        <p class="block-sub">比較各主題在「台媒」與「外媒＋社群」各自群組內的版面佔比（Within-group Share %），避免來源篇數規模不同造成的抽樣偏差</p>
       </div>
       <div class="opp-grid" id="opp-grid"></div>
+
+      <div class="block-head">
+        <h3 class="block-title">雙語情緒模型驗證卡（Golden Set Validation）</h3>
+        <p class="block-sub">以人工標註的中英文黃金驗證集，量測詞典式情緒模型的準確率、Macro-F1 與否定句處理能力</p>
+      </div>
+      <article class="card validation-card" id="senti-validation"></article>
     </section>
 
     <!-- Panel 4: Guardrails -->
@@ -314,7 +324,7 @@
           <p class="eyebrow">04 · Push Guardrails Simulator</p>
           <h2 class="section-title">推播時機與合規紅綠燈閘門</h2>
         </div>
-        <p class="section-note">5 項固定規則檢查，只要任一項亮紅燈就會進入紅燈警戒；門檻可在左側即時微調</p>
+        <p class="section-note">5 項固定規則檢查，可切換「平衡抗疲乏」與「嚴格合規」兩種風控模式；門檻微調後會同步重跑近 180 天歷史回測</p>
       </div>
 
       <div class="signal-banner" id="signal-banner" data-status="idle"></div>
@@ -326,10 +336,17 @@
           <header class="card-head">
             <div>
               <h3 class="card-title">互動式門檻調整面板</h3>
-              <p class="card-sub">修改後按「重新評估閘門」，與預設門檻的評估差異會標示在規則卡片上</p>
+              <p class="card-sub">切換風控模式會立即重新評估；修改門檻後按「重新評估閘門」，與預設門檻的差異會標示在規則卡片上</p>
             </div>
           </header>
           <form id="threshold-form" class="threshold-form" novalidate>
+            <div class="policy-field">
+              <span class="field-label" id="policy-label">風控模式切換（Policy Mode）</span>
+              <div class="segmented policy-seg" role="radiogroup" aria-labelledby="policy-label" id="seg-policy">
+                <button type="button" role="radio" data-value="balanced"><b>平衡抗疲乏模式</b><span>預設・≥2紅才紅</span></button>
+                <button type="button" role="radio" data-value="strict"><b>嚴格合規模式</b><span>任1紅即紅</span></button>
+              </div>
+            </div>
             <div class="threshold-groups" id="threshold-fields"></div>
             <p class="inline-error" id="threshold-error" role="alert" hidden></p>
             <div class="form-actions">
@@ -342,6 +359,8 @@
 
         <article class="card playbook" id="playbook"></article>
       </div>
+
+      <article class="card backtest-card" id="backtest" aria-live="polite"></article>
     </section>
 
     <!-- Panel 5: SQL -->
@@ -351,7 +370,7 @@
           <p class="eyebrow">05 · Live SQL Inspector</p>
           <h2 class="section-title">SQL 查詢檢視器</h2>
         </div>
-        <p class="section-note">直接對 SQLite 執行唯讀查詢（僅允許單一 SELECT / WITH 語句，最多回傳 200 筆）</p>
+        <p class="section-note">SQLite 原生唯讀連線（mode=ro + authorizer + 2 秒防逾時保護）・僅允許單一 SELECT / WITH 語句，最多回傳 200 筆</p>
       </div>
 
       <div class="sql-layout">
