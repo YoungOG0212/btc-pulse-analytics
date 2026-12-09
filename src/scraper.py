@@ -109,27 +109,24 @@ def _strip_html(raw: str | None) -> str:
 
 
 def _parse_pub_date(raw_date: str | None) -> tuple[str, str]:
-    """Parse RFC 2822 / ISO 8601 dates to (ISO_UTC, YYYY-MM-DD)."""
+    """Parse RFC 2822 / ISO 8601 dates to (ISO_UTC, YYYY-MM-DD), clamping future dates to now."""
+    now = datetime.now(timezone.utc)
     if raw_date:
         text = raw_date.strip()
-        try:
-            dt = email.utils.parsedate_to_datetime(text)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            dt_utc = dt.astimezone(timezone.utc)
-            return dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), dt_utc.strftime("%Y-%m-%d")
-        except Exception:
-            pass
-        try:
-            iso = text.replace("Z", "+00:00")
-            dt = datetime.fromisoformat(iso)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            dt_utc = dt.astimezone(timezone.utc)
-            return dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), dt_utc.strftime("%Y-%m-%d")
-        except Exception:
-            pass
-    now = datetime.now(timezone.utc)
+        for parser in ("rfc2822", "iso"):
+            try:
+                if parser == "rfc2822":
+                    dt = email.utils.parsedate_to_datetime(text)
+                else:
+                    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                dt_utc = dt.astimezone(timezone.utc)
+                if dt_utc > now:
+                    dt_utc = now
+                return dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), dt_utc.strftime("%Y-%m-%d")
+            except Exception:
+                continue
     return now.strftime("%Y-%m-%dT%H:%M:%SZ"), now.strftime("%Y-%m-%d")
 
 
@@ -156,13 +153,16 @@ def _parse_binance_klines(raw_rows: list[Any], interval: str) -> list[dict[str, 
     return candles
 
 
-def _fetch_okx_klines(interval: str = "4h", limit: int = 300) -> list[dict[str, Any]]:
-    """Fallback public BTC-USDT spot candles from OKX (paginated, no API key required)."""
+def _fetch_okx_klines(interval: str = "4h", limit: int = 300, max_seconds: float = 28.0) -> list[dict[str, Any]]:
+    """Fallback public BTC-USDT spot candles from OKX (paginated with deadline, no API key required)."""
     bar = _OKX_BAR_MAP.get(interval, "4H")
     collected: dict[int, dict[str, Any]] = {}
     after: str | None = None
     pages = max(1, (limit + 99) // 100)
+    deadline = time.monotonic() + max_seconds
     for page in range(pages):
+        if time.monotonic() > deadline:
+            break
         url = "https://www.okx.com/api/v5/market/candles" if page == 0 else "https://www.okx.com/api/v5/market/history-candles"
         params: dict[str, Any] = {"instId": "BTC-USDT", "bar": bar, "limit": 100}
         if after:
@@ -223,13 +223,16 @@ def fetch_binance_klines(interval: str = "4h", limit: int = 365) -> list[dict[st
     raise RuntimeError(f"無法抓取 {interval} K 線（主備端點皆失敗）：{last_exc}")
 
 
-def _fetch_okx_funding_rates(limit: int = 300) -> list[dict[str, Any]]:
-    """Fallback BTC-USDT-SWAP funding rate history from OKX public API (no US HTTP 451)."""
+def _fetch_okx_funding_rates(limit: int = 300, max_seconds: float = 28.0) -> list[dict[str, Any]]:
+    """Fallback BTC-USDT-SWAP funding rate history from OKX public API (paginated with deadline, no HTTP 451)."""
     url = "https://www.okx.com/api/v5/public/funding-rate-history"
     collected: dict[int, dict[str, Any]] = {}
     after: str | None = None
     pages = max(1, (limit + 99) // 100)
+    deadline = time.monotonic() + max_seconds
     for _ in range(pages):
+        if time.monotonic() > deadline:
+            break
         params: dict[str, Any] = {"instId": "BTC-USDT-SWAP", "limit": 100}
         if after:
             params["after"] = after

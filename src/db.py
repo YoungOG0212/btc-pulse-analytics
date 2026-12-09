@@ -1,12 +1,14 @@
-"""SQLite 連線、種子初始化、建表與原生唯讀 SQL 安全執行封裝。"""
+"""SQLite 連線、原子種子初始化、建表與三層原生唯讀 SQL 安全執行封裝。"""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
 import sqlite3
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "btc_pulse.db"
 SEED_DB_PATH = PROJECT_ROOT / "data" / "seed_btc_pulse.db"
 SQL_DIR = PROJECT_ROOT / "sql"
+
+MAX_SQL_TEXT_LENGTH = 10_000
+READONLY_SQLITE_MAX_BLOB_BYTES = 1_000_000  # 1 MB hard cap prevents randomblob/printf OOM DoS
+READONLY_SQLITE_MAX_SQL_BYTES = 20_000
 
 SQL_QUERY_CATALOG: list[dict[str, str]] = [
     {
@@ -74,7 +80,7 @@ def _readonly_authorizer(
 
 
 def _strip_sql_comments_and_literals(sql_text: str) -> str:
-    """Replace SQL comments and single-quoted string literals with spaces for safe syntax checks."""
+    """Replace SQL comments, string literals, and quoted identifiers with spaces for safe syntax checks."""
     out: list[str] = []
     i = 0
     n = len(sql_text)
@@ -96,17 +102,26 @@ def _strip_sql_comments_and_literals(sql_text: str) -> str:
             i = min(n, i + 2)
             out.append(" ")
             continue
-        # Single-quoted string literal '...' (handles escaped '')
-        if ch == "'":
+        # Single-quoted string literal '...' or double-quoted / backtick identifier
+        if ch in ("'", '"', "`"):
+            quote = ch
             i += 1
             while i < n:
-                if sql_text[i] == "'":
-                    if i + 1 < n and sql_text[i + 1] == "'":
+                if sql_text[i] == quote:
+                    if i + 1 < n and sql_text[i + 1] == quote:
                         i += 2
                         continue
                     i += 1
                     break
                 i += 1
+            out.append(" '' ")
+            continue
+        # Bracket-quoted identifier [...]
+        if ch == "[":
+            i += 1
+            while i < n and sql_text[i] != "]":
+                i += 1
+            i = min(n, i + 1)
             out.append(" '' ")
             continue
         out.append(ch)
@@ -125,7 +140,7 @@ def get_db_path(db_path: str | Path | None = None) -> Path:
 
 
 def ensure_seed_db(db_path: str | Path | None = None) -> bool:
-    """Copy bundled seed_btc_pulse.db into place when starting on a fresh/ephemeral disk."""
+    """Atomically hydrate target DB from bundled seed_btc_pulse.db when starting on an empty disk."""
     target = get_db_path(db_path)
     if not SEED_DB_PATH.exists():
         return False
@@ -135,7 +150,7 @@ def ensure_seed_db(db_path: str | Path | None = None) -> bool:
     needs_seed = not target.exists() or target.stat().st_size == 0
     if not needs_seed:
         try:
-            with sqlite3.connect(str(target), timeout=5.0) as conn:
+            with contextlib.closing(sqlite3.connect(str(target), timeout=5.0)) as conn:
                 row = conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name='klines'"
                 ).fetchone()
@@ -149,7 +164,13 @@ def ensure_seed_db(db_path: str | Path | None = None) -> bool:
 
     if needs_seed:
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(SEED_DB_PATH, target)
+        tmp_path = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        try:
+            shutil.copy2(SEED_DB_PATH, tmp_path)
+            os.replace(tmp_path, target)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
         return True
     return False
 
@@ -169,12 +190,16 @@ def get_connection(db_path: str | Path | None = None) -> sqlite3.Connection:
 
 
 def get_readonly_connection(db_path: str | Path | None = None) -> sqlite3.Connection:
-    """Open a true SQLite read-only connection (mode=ro + query_only + C-level authorizer)."""
+    """Open a true SQLite read-only connection (mode=ro + query_only + C-level authorizer + memory limits)."""
     path = get_db_path(db_path).resolve()
-    uri = f"file:{path.as_posix()}?mode=ro"
+    encoded = urllib.parse.quote(path.as_posix(), safe="/:")
+    uri = f"file:{encoded}?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=5.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only = ON;")
+    if hasattr(conn, "setlimit"):
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, READONLY_SQLITE_MAX_BLOB_BYTES)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, READONLY_SQLITE_MAX_SQL_BYTES)
     conn.set_authorizer(_readonly_authorizer)
     return conn
 
@@ -183,7 +208,7 @@ def init_db(db_path: str | Path | None = None) -> Path:
     """Create all tables and indexes from sql/schema.sql."""
     path = get_db_path(db_path)
     schema_sql = (SQL_DIR / "schema.sql").read_text(encoding="utf-8")
-    with get_connection(path) as conn:
+    with contextlib.closing(get_connection(path)) as conn:
         conn.executescript(schema_sql)
         conn.commit()
     return path
@@ -199,10 +224,12 @@ def load_sql_text(query_id: str) -> tuple[dict[str, str], str]:
 
 
 def validate_readonly_sql(sql_text: str) -> str:
-    """Ensure SQL text is strictly a single read-only SELECT / WITH statement without false-blocking literals."""
+    """Ensure SQL text is strictly a single read-only SELECT / WITH statement within length limits."""
     cleaned = sql_text.strip()
     if not cleaned:
         raise ValueError("SQL 語句不可為空。")
+    if len(cleaned) > MAX_SQL_TEXT_LENGTH:
+        raise ValueError(f"SQL 語句過長（上限 {MAX_SQL_TEXT_LENGTH} 字元）。")
 
     stripped = _strip_sql_comments_and_literals(cleaned).strip()
     if not stripped:
@@ -224,13 +251,13 @@ def run_readonly_sql(
     max_rows: int = 200,
     timeout_seconds: float = 2.0,
 ) -> dict[str, Any]:
-    """Execute a validated read-only SQL query via native SQLite mode=ro + authorizer + timeout guard."""
+    """Execute a validated read-only SQL query via native SQLite mode=ro + authorizer + memory/time guards."""
     validated = validate_readonly_sql(sql_text)
     t0 = time.perf_counter()
     deadline = time.monotonic() + max(0.1, float(timeout_seconds))
 
     try:
-        with get_readonly_connection(db_path) as conn:
+        with contextlib.closing(get_readonly_connection(db_path)) as conn:
             conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 5000)
             cursor = conn.execute(validated)
             columns = [desc[0] for desc in cursor.description] if cursor.description else []
@@ -239,12 +266,19 @@ def run_readonly_sql(
         msg = str(exc).lower()
         if "interrupted" in msg:
             raise ValueError(f"SQL 查詢執行逾時（超過 {timeout_seconds:g} 秒），已強制中止。") from exc
+        if "string or blob too big" in msg or "too large" in msg:
+            raise ValueError("SQL 查詢配置之字串或 Blob 超出安全記憶體上限（1 MB），已拒絕執行。") from exc
         if "not authorized" in msg or "readonly" in msg:
             raise ValueError("SQLite 原生唯讀保護已拒絕此操作。") from exc
         raise
+    except sqlite3.DataError as exc:
+        raise ValueError("SQL 查詢配置之資料超出安全記憶體上限（1 MB），已拒絕執行。") from exc
     except sqlite3.DatabaseError as exc:
-        if "not authorized" in str(exc).lower():
+        msg = str(exc).lower()
+        if "not authorized" in msg:
             raise ValueError("SQLite 原生唯讀保護已拒絕此操作。") from exc
+        if "string or blob too big" in msg:
+            raise ValueError("SQL 查詢配置之字串或 Blob 超出安全記憶體上限（1 MB），已拒絕執行。") from exc
         raise
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)

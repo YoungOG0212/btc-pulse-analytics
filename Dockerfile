@@ -23,4 +23,4 @@ RUN mkdir -p /app/data && chmod -R 777 /app/data
 
 EXPOSE 7860
 
-CMD ["sh", "-c", "gunicorn --bind 0.0.0.0:${PORT:-7860} --workers 2 --threads 4 --timeout 120 'src.app:create_app()'"]
+CMD ["sh", "-c", "python -c 'from src.db import ensure_seed_db, init_db; ensure_seed_db(); init_db()' && exec gunicorn --bind 0.0.0.0:${PORT:-7860} --workers 1 --threads 8 --timeout 120 'src.app:create_app()'"]

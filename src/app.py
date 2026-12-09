@@ -153,9 +153,15 @@ def create_app(db_path: str | Path | None = None) -> Flask:
 
     @app.route("/api/guardrails/evaluate", methods=["POST"])
     def api_guardrails_evaluate() -> Response:
-        body: dict[str, Any] = request.get_json(silent=True) or {}
+        body = request.get_json(silent=True)
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            return jsonify({"error": "請求內容必須為 JSON 物件。"}), 400
         policy_mode = body.get("policy_mode")
         thresholds = body.get("thresholds", body)
+        if thresholds is not None and not isinstance(thresholds, dict):
+            return jsonify({"error": "thresholds 必須為 JSON 物件。"}), 400
         try:
             payload = get_guardrails_payload(
                 thresholds=thresholds,
@@ -176,7 +182,11 @@ def create_app(db_path: str | Path | None = None) -> Flask:
 
     @app.route("/api/sql-queries/run", methods=["POST"])
     def api_sql_queries_run() -> Response:
-        body: dict[str, Any] = request.get_json(silent=True) or {}
+        body = request.get_json(silent=True)
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            return jsonify({"error": "請求內容必須為 JSON 物件。"}), 400
         query_id = body.get("query_id")
         custom_sql = body.get("sql")
         try:

@@ -251,23 +251,30 @@ def _score_lexicon(
     polarity: int,
     matched: list[str],
 ) -> tuple[float, float]:
-    """Accumulate (bull_delta, bear_delta) for one lexicon with clause-bounded negation reversal."""
+    """Accumulate (bull_delta, bear_delta) longest-term-first with span masking to prevent CJK double-scoring."""
     bull_add = 0.0
     bear_add = 0.0
     prefix = "+" if polarity > 0 else "-"
 
-    for term, weight in lexicon.items():
+    # Sort longest terms first and mask matched spans so e.g. "歷史新高" doesn't also score "新高".
+    masked_title = title_l
+    masked_summary = summary_l
+    ordered_terms = sorted(lexicon.items(), key=lambda kv: len(kv[0]), reverse=True)
+
+    for term, weight in ordered_terms:
         is_ascii = all(ord(ch) < 128 for ch in term)
-        span = _find_term_span(title_l, term)
+        span = _find_term_span(masked_title, term)
         if span is not None:
             mult = 1.5
             negated = _is_negated(title_l, span[0], span[1], is_ascii)
+            masked_title = masked_title[:span[0]] + (" " * (span[1] - span[0])) + masked_title[span[1]:]
         else:
-            span = _find_term_span(summary_l, term)
+            span = _find_term_span(masked_summary, term)
             if span is None:
                 continue
             mult = 0.8
             negated = _is_negated(summary_l, span[0], span[1], is_ascii)
+            masked_summary = masked_summary[:span[0]] + (" " * (span[1] - span[0])) + masked_summary[span[1]:]
 
         effective_weight = weight * mult
         if negated:

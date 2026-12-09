@@ -5,12 +5,13 @@ WITH window_bounds AS (
         date(MAX(published_date), '-6 days') AS start_date,
         MAX(published_date) AS end_date
     FROM media_posts
+    WHERE published_date <= date('now')
 ),
 recent_posts AS (
     SELECT m.*
     FROM media_posts m
     CROSS JOIN window_bounds w
-    WHERE m.published_date >= w.start_date
+    WHERE m.published_date BETWEEN w.start_date AND w.end_date
 ),
 channel_stats AS (
     SELECT

@@ -29,9 +29,13 @@ POLICY_MODES: dict[str, str] = {
 DEFAULT_POLICY_MODE = "balanced"
 
 
-def validate_policy_mode(policy_mode: str | None = None) -> str:
+def validate_policy_mode(policy_mode: Any = None) -> str:
     """Validate and normalize guardrail aggregation policy mode."""
-    mode = (policy_mode or DEFAULT_POLICY_MODE).strip().lower()
+    if policy_mode is None or policy_mode == "":
+        return DEFAULT_POLICY_MODE
+    if not isinstance(policy_mode, str):
+        raise ValueError("policy_mode 必須為字串：balanced（平衡模式）或 strict（嚴格模式）。")
+    mode = policy_mode.strip().lower()
     if mode not in POLICY_MODES:
         raise ValueError("policy_mode 僅支援 balanced（平衡模式）或 strict（嚴格模式）。")
     return mode
@@ -381,8 +385,8 @@ def _summarize_backtest_mode(
         if sig_ret or sig_rng:
             mw_interp = (
                 f"紅燈日隔日平均絕對波動 {red_avg:.2f}%（非紅燈日 {non_red_avg:.2f}%），"
-                f"Mann-Whitney U 檢定達顯著（隔日波動 p={p_ret_val:.4f}、日內振幅 p={p_rng_val:.4f}），"
-                f"證實紅燈確實能提前攔截高波動時段。"
+                f"探索性單尾 Mann-Whitney U 檢定 p={p_ret_val:.4f}（日內振幅 p={p_rng_val:.4f}）。"
+                f"註：金融日報酬具波動群聚與序列自相關，此 p 值供探索性佐證，實務建議同步看效果量倍率（約 {red_avg / max(non_red_avg, 0.01):.1f}x）。"
             )
         else:
             mw_interp = (

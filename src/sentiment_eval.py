@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
 from pathlib import Path
@@ -57,12 +58,9 @@ def _compute_metrics(pairs: list[tuple[str, str]]) -> dict[str, Any]:
     }
 
 
-def evaluate_golden_set(golden_path: str | Path | None = None) -> dict[str, Any] | None:
-    """Run analyze_post() over the curated Golden Set and return full classification metrics."""
-    path = Path(golden_path) if golden_path else DEFAULT_GOLDEN_SET_PATH
-    if not path.exists():
-        return None
-
+@functools.lru_cache(maxsize=4)
+def _evaluate_golden_set_cached(resolved_path: str, mtime_ns: int) -> dict[str, Any]:
+    path = Path(resolved_path)
     items = json.loads(path.read_text(encoding="utf-8"))
     all_pairs: list[tuple[str, str]] = []
     lang_pairs: dict[str, list[tuple[str, str]]] = {"en": [], "zh-TW": []}
@@ -102,12 +100,21 @@ def evaluate_golden_set(golden_path: str | Path | None = None) -> dict[str, Any]
 
     return {
         "dataset_path": str(path.name),
+        "benchmark_note": "此 50 篇雙語驗證集為詞典調優與 CI 回歸基準（in-sample regression benchmark），反映詞典規則覆蓋率與已知邊界。",
         **overall,
         "by_language": by_language,
         "negation_subset": negation_metrics,
         "error_count": len(errors),
         "error_samples": errors[:8],
     }
+
+
+def evaluate_golden_set(golden_path: str | Path | None = None) -> dict[str, Any] | None:
+    """Run analyze_post() over the curated Golden Set (cached by file mtime) and return metrics."""
+    path = (Path(golden_path) if golden_path else DEFAULT_GOLDEN_SET_PATH).resolve()
+    if not path.exists():
+        return None
+    return _evaluate_golden_set_cached(str(path), path.stat().st_mtime_ns)
 
 
 def main() -> int:

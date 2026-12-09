@@ -188,12 +188,13 @@ def get_latest_context(db_path: str | Path | None = None) -> dict[str, Any]:
                 date(MAX(published_date), '-6 days') AS window_start,
                 MAX(published_date) AS window_end
             FROM media_posts
+            WHERE published_date <= date('now')
             """
         ).fetchone()
         w_start = bounds_row["window_start"] if bounds_row else None
         w_end = bounds_row["window_end"] if bounds_row else None
 
-        if w_start:
+        if w_start and w_end:
             media_summary_row = conn.execute(
                 """
                 SELECT
@@ -206,19 +207,19 @@ def get_latest_context(db_path: str | Path | None = None) -> dict[str, Any]:
                     ROUND(AVG(CASE WHEN channel_group = '國際加密媒體' THEN sentiment_score END), 4) AS global_avg_sentiment,
                     ROUND(AVG(CASE WHEN channel_group = '科技社群討論' THEN sentiment_score END), 4) AS community_avg_sentiment
                 FROM media_posts
-                WHERE published_date >= ?
+                WHERE published_date BETWEEN ? AND ?
                 """,
-                (w_start,),
+                (w_start, w_end),
             ).fetchone()
             topic_rows = conn.execute(
                 """
                 SELECT primary_topic, COUNT(*) AS cnt
                 FROM media_posts
-                WHERE published_date >= ?
+                WHERE published_date BETWEEN ? AND ?
                 GROUP BY primary_topic
                 ORDER BY cnt DESC
                 """,
-                (w_start,),
+                (w_start, w_end),
             ).fetchall()
         else:
             media_summary_row = None
