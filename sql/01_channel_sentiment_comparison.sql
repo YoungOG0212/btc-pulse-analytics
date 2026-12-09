@@ -1,6 +1,18 @@
--- 比較台灣媒體、國際媒體與科技社群的篇數、聲量佔比跟情緒分佈
+-- 以近 7 日滾動視窗比較台灣媒體、國際媒體與科技社群的篇數、聲量佔比跟情緒分佈
 
-WITH channel_stats AS (
+WITH window_bounds AS (
+    SELECT
+        date(MAX(published_date), '-6 days') AS start_date,
+        MAX(published_date) AS end_date
+    FROM media_posts
+),
+recent_posts AS (
+    SELECT m.*
+    FROM media_posts m
+    CROSS JOIN window_bounds w
+    WHERE m.published_date >= w.start_date
+),
+channel_stats AS (
     SELECT
         channel_group,
         source,
@@ -19,7 +31,7 @@ WITH channel_stats AS (
             1
         ) AS bearish_pct,
         MAX(published_at) AS latest_post_at
-    FROM media_posts
+    FROM recent_posts
     GROUP BY channel_group, source, language
 ),
 totals AS (

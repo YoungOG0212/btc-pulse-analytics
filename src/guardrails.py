@@ -1,8 +1,13 @@
-"""推播時機與風險提醒紅綠燈規則（純公式判定，無黑箱打分）。"""
+"""推播時機與風險提醒紅綠燈規則、雙風控模式與 180 天歷史回測（純公式判定，無黑箱打分）。"""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
+
+from scipy import stats
+
+from src.indicators import compute_realized_volatility_pct, compute_rsi
 
 DEFAULT_THRESHOLDS: dict[str, float] = {
     "rsi_overbought": 70.0,
@@ -16,7 +21,20 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "volatility_red_pct": 5.5,
 }
 
-_SEVERITY = {"green": 0, "yellow": 1, "red": 2}
+POLICY_MODES: dict[str, str] = {
+    "balanced": "平衡抗疲乏模式（至少 2 項紅燈才啟動紅燈警戒，單項紅燈升為黃燈提醒）",
+    "strict": "嚴格合規模式（任 1 項亮紅燈即啟動整體紅燈警戒）",
+}
+
+DEFAULT_POLICY_MODE = "balanced"
+
+
+def validate_policy_mode(policy_mode: str | None = None) -> str:
+    """Validate and normalize guardrail aggregation policy mode."""
+    mode = (policy_mode or DEFAULT_POLICY_MODE).strip().lower()
+    if mode not in POLICY_MODES:
+        raise ValueError("policy_mode 僅支援 balanced（平衡模式）或 strict（嚴格模式）。")
+    return mode
 
 
 def validate_thresholds(raw: dict[str, Any] | None = None) -> dict[str, float]:
@@ -44,6 +62,79 @@ def validate_thresholds(raw: dict[str, Any] | None = None) -> dict[str, float]:
     return merged
 
 
+def _evaluate_core_market_statuses(
+    rsi: float | None,
+    fear_greed_value: int | None,
+    funding_rate_pct: float | None,
+    vol: float | None,
+    cfg: dict[str, float],
+) -> dict[str, str]:
+    """Compute individual green/yellow/red statuses for the 4 historically backtestable market rules."""
+    # 1. RSI
+    if rsi is None:
+        rsi_st = "yellow"
+    elif rsi >= cfg["rsi_overbought"] or rsi <= cfg["rsi_oversold"]:
+        rsi_st = "red"
+    elif rsi >= cfg["rsi_overbought"] - 7 or rsi <= cfg["rsi_oversold"] + 7:
+        rsi_st = "yellow"
+    else:
+        rsi_st = "green"
+
+    # 2. Fear & Greed
+    if fear_greed_value is None:
+        fg_st = "yellow"
+    elif fear_greed_value >= cfg["fg_greed_red"] or fear_greed_value <= cfg["fg_fear_red"]:
+        fg_st = "red"
+    elif fear_greed_value >= cfg["fg_greed_red"] - 12 or fear_greed_value <= cfg["fg_fear_red"] + 12:
+        fg_st = "yellow"
+    else:
+        fg_st = "green"
+
+    # 3. Funding Rate
+    if funding_rate_pct is None:
+        fr_st = "green"  # In historical backtest before funding history starts, avoid false yellow noise
+    else:
+        abs_fr = abs(funding_rate_pct)
+        if abs_fr >= cfg["funding_red_pct"]:
+            fr_st = "red"
+        elif abs_fr >= cfg["funding_yellow_pct"]:
+            fr_st = "yellow"
+        else:
+            fr_st = "green"
+
+    # 4. 14d Realized Volatility
+    if vol is None:
+        vol_st = "yellow"
+    elif vol >= cfg["volatility_red_pct"]:
+        vol_st = "red"
+    elif vol >= cfg["volatility_yellow_pct"]:
+        vol_st = "yellow"
+    else:
+        vol_st = "green"
+
+    return {
+        "rsi": rsi_st,
+        "fg": fg_st,
+        "funding": fr_st,
+        "volatility": vol_st,
+    }
+
+
+def _aggregate_status(red_count: int, yellow_count: int, policy_mode: str) -> str:
+    """Resolve overall green/yellow/red status under strict or balanced policy."""
+    if policy_mode == "strict":
+        if red_count >= 1:
+            return "red"
+        return "yellow" if yellow_count >= 1 else "green"
+
+    # Balanced anti-fatigue policy: >=2 red checks for Red; 1 red check escalates to Yellow.
+    if red_count >= 2:
+        return "red"
+    if red_count == 1 or yellow_count >= 1:
+        return "yellow"
+    return "green"
+
+
 def evaluate_marketing_guardrails(
     technical_summary: dict[str, Any],
     fear_greed_value: int | None,
@@ -52,9 +143,11 @@ def evaluate_marketing_guardrails(
     global_avg_sentiment: float | None,
     top_topic: str = "價格走勢與市場情緒",
     thresholds: dict[str, Any] | None = None,
+    policy_mode: str | None = None,
 ) -> dict[str, Any]:
     """Deterministically evaluate market heat and content marketing push-timing guardrails."""
     cfg = validate_thresholds(thresholds)
+    mode = validate_policy_mode(policy_mode)
     checks: list[dict[str, Any]] = []
 
     # Rule 1: RSI Momentum Extreme
@@ -133,25 +226,25 @@ def evaluate_marketing_guardrails(
         "explanation": fr_msg,
     })
 
-    # Rule 4: Cross-Channel Media Sentiment Divergence (TW vs Global)
+    # Rule 4: Cross-Channel Media Sentiment Divergence (TW vs Global, rolling 7d)
     if tw_avg_sentiment is None or global_avg_sentiment is None:
         div_val = None
         div_status = "yellow"
-        div_msg = "台媒或國際媒體樣本不足，暫無法比對跨區情緒落差。"
+        div_msg = "近 7 日台媒或國際媒體樣本不足，暫無法比對跨區情緒落差。"
     else:
         div_val = round(abs(tw_avg_sentiment - global_avg_sentiment), 3)
         if div_val >= cfg["media_divergence_yellow"] * 1.6:
             div_status = "red"
-            div_msg = f"台媒({tw_avg_sentiment:+.2f})與外媒({global_avg_sentiment:+.2f})情緒落差達 {div_val:.2f}，資訊極度分化，亟需「跨區觀點對照懶人包」澄清雜訊。"
+            div_msg = f"近 7 日台媒({tw_avg_sentiment:+.2f})與外媒({global_avg_sentiment:+.2f})情緒落差達 {div_val:.2f}，資訊極度分化，亟需「跨區觀點對照懶人包」澄清雜訊。"
         elif div_val >= cfg["media_divergence_yellow"]:
             div_status = "yellow"
-            div_msg = f"台媒({tw_avg_sentiment:+.2f})與外媒({global_avg_sentiment:+.2f})出現 {div_val:.2f} 情緒分歧，是絕佳的差異化深度選題切入點。"
+            div_msg = f"近 7 日台媒({tw_avg_sentiment:+.2f})與外媒({global_avg_sentiment:+.2f})出現 {div_val:.2f} 情緒分歧，是絕佳的差異化深度選題切入點。"
         else:
             div_status = "green"
-            div_msg = f"台媒({tw_avg_sentiment:+.2f})與外媒({global_avg_sentiment:+.2f})敘事一致（落差 {div_val:.2f}），跨通路訊息同步度高。"
+            div_msg = f"近 7 日台媒({tw_avg_sentiment:+.2f})與外媒({global_avg_sentiment:+.2f})敘事一致（落差 {div_val:.2f}），跨通路訊息同步度高。"
     checks.append({
         "id": "media_divergence",
-        "name": "跨通路輿情分歧度（台媒 vs 外媒）",
+        "name": "跨通路輿情分歧度（台媒 vs 外媒・近 7 日）",
         "status": div_status,
         "current_value": f"{div_val:.2f}" if div_val is not None else "N/A",
         "threshold_text": f"黃燈 >= {cfg['media_divergence_yellow']:g}｜紅燈 >= {cfg['media_divergence_yellow']*1.6:.2f}",
@@ -181,13 +274,11 @@ def evaluate_marketing_guardrails(
         "explanation": vol_msg,
     })
 
-    # Aggregate overall status
-    worst_level = max(_SEVERITY[c["status"]] for c in checks)
     red_count = sum(1 for c in checks if c["status"] == "red")
     yellow_count = sum(1 for c in checks if c["status"] == "yellow")
+    overall_status = _aggregate_status(red_count, yellow_count, mode)
 
-    if worst_level == 2:
-        overall_status = "red"
+    if overall_status == "red":
         overall_label = "紅燈警戒｜建議啟動冷卻模式並加註風險警語"
         playbook = {
             "recommended_angle": f"從「{top_topic}」切入，整理目前關鍵位階與波動風險，避免單邊看多或看空說法。",
@@ -197,9 +288,8 @@ def evaluate_marketing_guardrails(
             "compliance_disclaimer": "【強制警語】加密資產價格波動大，本內容僅為公開行情與媒體資料整理，不構成投資建議或獲利保證，請依自身風險承受度評估。",
             "top_topic_focus": top_topic,
         }
-    elif worst_level == 1:
-        overall_status = "yellow"
-        overall_label = "黃燈提醒｜波動或輿情分歧擴大，建議改採平衡觀點"
+    elif overall_status == "yellow":
+        overall_label = "黃燈提醒｜波動或單一極端訊號升溫，建議改採平衡觀點"
         playbook = {
             "recommended_angle": f"鎖定近期熱門議題「{top_topic}」，搭配 200 EMA 與斐波那契 {technical_summary.get('fib_zone', '關鍵區間')} 整理多空兩邊論點。",
             "recommended_tone": "中立平衡、正反論點並陳，提醒留意倉位與波動紀律",
@@ -221,6 +311,8 @@ def evaluate_marketing_guardrails(
         }
 
     return {
+        "policy_mode": mode,
+        "policy_label": POLICY_MODES[mode],
         "overall_status": overall_status,
         "overall_label": overall_label,
         "red_count": red_count,
@@ -229,4 +321,200 @@ def evaluate_marketing_guardrails(
         "thresholds": cfg,
         "checks": checks,
         "marketing_playbook": playbook,
+    }
+
+
+def _summarize_backtest_mode(
+    records: list[dict[str, Any]],
+    mode: str,
+) -> dict[str, Any]:
+    """Summarize trigger distribution and next-day risk metrics for one policy mode."""
+    total = len(records)
+    buckets: dict[str, list[dict[str, Any]]] = {"red": [], "yellow": [], "green": []}
+    for rec in records:
+        st = _aggregate_status(rec["red_count"], rec["yellow_count"], mode)
+        buckets[st].append(rec)
+
+    def _bucket_stats(items: list[dict[str, Any]]) -> dict[str, Any]:
+        days = len(items)
+        with_next = [r for r in items if r["next_abs_ret"] is not None]
+        n_next = len(with_next)
+        return {
+            "days": days,
+            "share_pct": round(100.0 * days / total, 1) if total else 0.0,
+            "eval_days": n_next,
+            "avg_next_abs_return_pct": round(sum(r["next_abs_ret"] for r in with_next) / n_next, 3) if n_next else None,
+            "avg_next_return_pct": round(sum(r["next_ret"] for r in with_next) / n_next, 3) if n_next else None,
+            "avg_next_range_pct": round(sum(r["next_range"] for r in with_next) / n_next, 3) if n_next else None,
+            "tail_move_4pct_rate": round(
+                100.0 * sum(1 for r in with_next if r["next_abs_ret"] >= 4.0) / n_next, 1
+            ) if n_next else None,
+        }
+
+    regimes = {k: _bucket_stats(buckets[k]) for k in ("red", "yellow", "green")}
+
+    # Mann-Whitney U test: does Red day precede significantly higher next-day |return| and intraday range?
+    red_abs = [r["next_abs_ret"] for r in buckets["red"] if r["next_abs_ret"] is not None]
+    non_red_abs = [
+        r["next_abs_ret"]
+        for k in ("yellow", "green")
+        for r in buckets[k]
+        if r["next_abs_ret"] is not None
+    ]
+    red_rng = [r["next_range"] for r in buckets["red"] if r["next_range"] is not None]
+    non_red_rng = [
+        r["next_range"]
+        for k in ("yellow", "green")
+        for r in buckets[k]
+        if r["next_range"] is not None
+    ]
+
+    if len(red_abs) >= 5 and len(non_red_abs) >= 5:
+        u_ret, p_ret = stats.mannwhitneyu(red_abs, non_red_abs, alternative="greater")
+        u_rng, p_rng = stats.mannwhitneyu(red_rng, non_red_rng, alternative="greater")
+        p_ret_val = round(float(p_ret), 4)
+        p_rng_val = round(float(p_rng), 4)
+        sig_ret = bool(p_ret_val < 0.05)
+        sig_rng = bool(p_rng_val < 0.05)
+        red_avg = regimes["red"]["avg_next_abs_return_pct"]
+        non_red_avg = round(sum(non_red_abs) / len(non_red_abs), 3)
+        if sig_ret or sig_rng:
+            mw_interp = (
+                f"紅燈日隔日平均絕對波動 {red_avg:.2f}%（非紅燈日 {non_red_avg:.2f}%），"
+                f"Mann-Whitney U 檢定達顯著（隔日波動 p={p_ret_val:.4f}、日內振幅 p={p_rng_val:.4f}），"
+                f"證實紅燈確實能提前攔截高波動時段。"
+            )
+        else:
+            mw_interp = (
+                f"紅燈日隔日平均絕對波動 {red_avg:.2f}%（非紅燈日 {non_red_avg:.2f}%），"
+                f"單尾 Mann-Whitney U 未達 95% 顯著（p={p_ret_val:.4f}），建議微調門檻或搭配趨勢位階判讀。"
+            )
+        mw_result = {
+            "n_red": len(red_abs),
+            "n_non_red": len(non_red_abs),
+            "u_stat_abs_return": round(float(u_ret), 1),
+            "p_value_abs_return": p_ret_val,
+            "significant_abs_return": sig_ret,
+            "u_stat_range": round(float(u_rng), 1),
+            "p_value_range": p_rng_val,
+            "significant_range": sig_rng,
+            "non_red_avg_abs_return_pct": non_red_avg,
+            "interpretation": mw_interp,
+        }
+    else:
+        mw_result = {
+            "n_red": len(red_abs),
+            "n_non_red": len(non_red_abs),
+            "u_stat_abs_return": None,
+            "p_value_abs_return": None,
+            "significant_abs_return": False,
+            "u_stat_range": None,
+            "p_value_range": None,
+            "significant_range": False,
+            "non_red_avg_abs_return_pct": None,
+            "interpretation": f"紅燈（n={len(red_abs)}）或非紅燈（n={len(non_red_abs)}）樣本少於 5 天，暫無法執行 Mann-Whitney U 檢定。",
+        }
+
+    red_pct = regimes["red"]["share_pct"]
+    if red_pct >= 30.0:
+        fatigue_level = "high"
+        fatigue_note = f"紅燈觸發率達 {red_pct:.1f}%，實務行銷團隊容易產生告警疲乏，建議改用平衡模式或放寬門檻。"
+    elif red_pct >= 18.0:
+        fatigue_level = "moderate"
+        fatigue_note = f"紅燈觸發率 {red_pct:.1f}%，屬中度警戒頻率，適合高合規標準團隊。"
+    else:
+        fatigue_level = "healthy"
+        fatigue_note = f"紅燈觸發率 {red_pct:.1f}%，警戒訊號具稀缺性與辨識度，較不易引發告警疲乏。"
+
+    return {
+        "policy_mode": mode,
+        "policy_label": POLICY_MODES[mode],
+        "total_days": total,
+        "regimes": regimes,
+        "mann_whitney": mw_result,
+        "fatigue_level": fatigue_level,
+        "fatigue_note": fatigue_note,
+    }
+
+
+def backtest_guardrails(
+    klines_1d: list[dict[str, Any]],
+    fg_by_date: dict[str, int],
+    funding_by_date: dict[str, float],
+    thresholds: dict[str, Any] | None = None,
+    policy_mode: str | None = None,
+    max_days: int = 180,
+) -> dict[str, Any]:
+    """Backtest guardrail policy across up to `max_days` closed daily candles."""
+    cfg = validate_thresholds(thresholds)
+    mode = validate_policy_mode(policy_mode)
+
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    closed = [k for k in klines_1d if int(k["open_time"]) + 86_400_000 <= now_ms]
+    if not closed:
+        closed = list(klines_1d)
+
+    closes = [float(k["close"]) for k in closed]
+    rsi_series = compute_rsi(closes, 14)
+
+    records: list[dict[str, Any]] = []
+    for i, k in enumerate(closed):
+        d = k["open_date"]
+        if d not in fg_by_date:
+            continue
+        vol = compute_realized_volatility_pct(closes[: i + 1], 14)
+        fr_pct = funding_by_date.get(d)
+        statuses = _evaluate_core_market_statuses(
+            rsi=rsi_series[i],
+            fear_greed_value=fg_by_date[d],
+            funding_rate_pct=fr_pct,
+            vol=vol,
+            cfg=cfg,
+        )
+        red_cnt = sum(1 for v in statuses.values() if v == "red")
+        yellow_cnt = sum(1 for v in statuses.values() if v == "yellow")
+
+        next_ret = None
+        next_abs_ret = None
+        next_range = None
+        if i + 1 < len(closed):
+            nxt = closed[i + 1]
+            c_now = float(k["close"])
+            c_nxt = float(nxt["close"])
+            o_nxt = float(nxt["open"])
+            if c_now > 0:
+                next_ret = ((c_nxt - c_now) / c_now) * 100.0
+                next_abs_ret = abs(next_ret)
+            if o_nxt > 0:
+                next_range = ((float(nxt["high"]) - float(nxt["low"])) / o_nxt) * 100.0
+
+        records.append({
+            "date": d,
+            "red_count": red_cnt,
+            "yellow_count": yellow_cnt,
+            "next_ret": next_ret,
+            "next_abs_ret": next_abs_ret,
+            "next_range": next_range,
+        })
+
+    window = records[-max_days:]
+    balanced_summary = _summarize_backtest_mode(window, "balanced")
+    strict_summary = _summarize_backtest_mode(window, "strict")
+    active = balanced_summary if mode == "balanced" else strict_summary
+
+    return {
+        "active_mode": mode,
+        "start_date": window[0]["date"] if window else None,
+        "end_date": window[-1]["date"] if window else None,
+        "total_days": len(window),
+        "coverage_note": (
+            f"歷史回測覆蓋近 {len(window)} 個已收盤日 K，採用 4 項可長期回溯之市場訊號"
+            "（RSI 14、Fear & Greed、永續資金費率、14 期波動度）；"
+            "台外媒情緒分歧因 RSS 僅保留近期文章不納入歷史回測。"
+        ),
+        "active": active,
+        "comparison": {
+            "balanced": balanced_summary,
+            "strict": strict_summary,
+        },
     }

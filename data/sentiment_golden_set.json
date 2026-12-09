@@ -1,0 +1,402 @@
+[
+  {
+    "id": "gs_01",
+    "language": "en",
+    "title": "Bitcoin surges past $70K as spot ETF inflows hit record $1.2B in a single day",
+    "summary": "Institutional demand accelerates after BlackRock's IBIT posts its largest daily inflow since launch.",
+    "expected_label": "bullish",
+    "category": "etf_flows"
+  },
+  {
+    "id": "gs_02",
+    "language": "en",
+    "title": "Fed signals two more rate hikes in updated dot plot, risk assets slide",
+    "summary": "Powell says inflation remains too high; crypto markets sold off in tandem with equities.",
+    "expected_label": "bearish",
+    "category": "macro"
+  },
+  {
+    "id": "gs_03",
+    "language": "en",
+    "title": "MicroStrategy announces purchase of 12,000 BTC for $780 million",
+    "summary": "Company now holds over 220,000 bitcoin on its balance sheet.",
+    "expected_label": "bullish",
+    "category": "corporate_treasury"
+  },
+  {
+    "id": "gs_04",
+    "language": "en",
+    "title": "Major exchange confirms hot wallet breach, $45M in customer funds drained",
+    "summary": "Withdrawals paused as security team investigates the exploit.",
+    "expected_label": "bearish",
+    "category": "security"
+  },
+  {
+    "id": "gs_05",
+    "language": "en",
+    "title": "Bitcoin shrugs off regulatory fears to rebound above $68K",
+    "summary": "Despite fresh SEC scrutiny headlines, BTC recovered intraday losses within hours.",
+    "expected_label": "bullish",
+    "category": "negation"
+  },
+  {
+    "id": "gs_06",
+    "language": "en",
+    "title": "US CPI comes in at 3.4% year-over-year, matching expectations",
+    "summary": "Core inflation unchanged at 3.8%; markets show muted reaction.",
+    "expected_label": "neutral",
+    "category": "macro"
+  },
+  {
+    "id": "gs_07",
+    "language": "en",
+    "title": "Ethereum breaks key resistance at $3,800, analysts eye $4,200 target",
+    "summary": "Rising volume and funding rates suggest continued momentum.",
+    "expected_label": "bullish",
+    "category": "price_action"
+  },
+  {
+    "id": "gs_08",
+    "language": "en",
+    "title": "Bitcoin crashes below $60K as $800M in long liquidations cascade",
+    "summary": "Leverage flush triggers sharp selloff across major derivatives venues.",
+    "expected_label": "bearish",
+    "category": "price_action"
+  },
+  {
+    "id": "gs_09",
+    "language": "en",
+    "title": "Grayscale GBTC sees $300M outflow as investors rotate to cheaper ETFs",
+    "summary": "Fee-driven redemptions continue for a fifth consecutive week.",
+    "expected_label": "bearish",
+    "category": "etf_flows"
+  },
+  {
+    "id": "gs_10",
+    "language": "en",
+    "title": "Quantum fear overblown, says analyst, as Bitcoin security remains robust",
+    "summary": "Researcher argues practical quantum attacks on ECDSA are still decades away.",
+    "expected_label": "bullish",
+    "category": "negation"
+  },
+  {
+    "id": "gs_11",
+    "language": "en",
+    "title": "SEC approves spot Ethereum ETFs in landmark decision",
+    "summary": "Trading expected to begin within weeks pending final S-1 filings.",
+    "expected_label": "bullish",
+    "category": "factual"
+  },
+  {
+    "id": "gs_12",
+    "language": "en",
+    "title": "Tesla discloses sale of 75% of its Bitcoin holdings in quarterly filing",
+    "summary": "Company cites liquidity needs; remaining position valued at $218M.",
+    "expected_label": "bearish",
+    "category": "corporate_treasury"
+  },
+  {
+    "id": "gs_13",
+    "language": "en",
+    "title": "Bitcoin network hash rate reaches all-time high of 650 EH/s",
+    "summary": "Mining difficulty adjusts upward for the fourth straight epoch.",
+    "expected_label": "neutral",
+    "category": "factual"
+  },
+  {
+    "id": "gs_14",
+    "language": "en",
+    "title": "Fed cuts rates by 50 basis points, crypto rallies on liquidity hopes",
+    "summary": "Risk assets surge as dollar index drops to a three-month low.",
+    "expected_label": "bullish",
+    "category": "macro"
+  },
+  {
+    "id": "gs_15",
+    "language": "en",
+    "title": "Bitcoin fails to hold $70K despite ETF approval, drops 8% on the week",
+    "summary": "Sell-the-news reaction as profit-taking dominates post-approval trading.",
+    "expected_label": "bearish",
+    "category": "negation"
+  },
+  {
+    "id": "gs_16",
+    "language": "en",
+    "title": "Coinbase reports Q2 revenue beat, transaction volume up 40%",
+    "summary": "Shares rise 6% in after-hours trading on strong retail activity.",
+    "expected_label": "bullish",
+    "category": "factual"
+  },
+  {
+    "id": "gs_17",
+    "language": "en",
+    "title": "Tether freezes $225M USDT linked to human trafficking ring",
+    "summary": "Stablecoin issuer cooperates with law enforcement in multi-jurisdiction probe.",
+    "expected_label": "neutral",
+    "category": "security"
+  },
+  {
+    "id": "gs_18",
+    "language": "en",
+    "title": "Bitcoin dominance falls below 50% as altcoins outperform",
+    "summary": "Capital rotation into ETH and Solana accelerates amid improving sentiment.",
+    "expected_label": "neutral",
+    "category": "price_action"
+  },
+  {
+    "id": "gs_19",
+    "language": "en",
+    "title": "Hong Kong regulator warns against unlicensed crypto trading platforms",
+    "summary": "SFC issues statement after several exchanges fail to meet licensing deadlines.",
+    "expected_label": "bearish",
+    "category": "macro"
+  },
+  {
+    "id": "gs_20",
+    "language": "en",
+    "title": "Bitcoin miners capitulate as production costs exceed spot price",
+    "summary": "Hash ribbon inversion signals miner stress; some operators shut down rigs.",
+    "expected_label": "bearish",
+    "category": "price_action"
+  },
+  {
+    "id": "gs_21",
+    "language": "en",
+    "title": "BlackRock files for Bitcoin options ETF, expanding institutional access",
+    "summary": "Filing follows strong demand for existing spot products.",
+    "expected_label": "bullish",
+    "category": "etf_flows"
+  },
+  {
+    "id": "gs_22",
+    "language": "en",
+    "title": "Bitcoin price unchanged as traders await Fed decision on Wednesday",
+    "summary": "Volatility compresses to multi-week lows ahead of FOMC statement.",
+    "expected_label": "neutral",
+    "category": "macro"
+  },
+  {
+    "id": "gs_23",
+    "language": "en",
+    "title": "Bitcoin ignores bearish CPI print, holds steady above $65K",
+    "summary": "Hotter-than-expected inflation data fails to dent crypto sentiment.",
+    "expected_label": "bullish",
+    "category": "negation"
+  },
+  {
+    "id": "gs_24",
+    "language": "en",
+    "title": "Mt. Gox trustee begins distributing $9B in BTC to creditors",
+    "summary": "Analysts warn of potential selling pressure as repayments commence.",
+    "expected_label": "bearish",
+    "category": "factual"
+  },
+  {
+    "id": "gs_25",
+    "language": "en",
+    "title": "Solana network experiences 4-hour outage, validators restart chain",
+    "summary": "Second halt this quarter raises reliability concerns among developers.",
+    "expected_label": "bearish",
+    "category": "security"
+  },
+  {
+    "id": "gs_26",
+    "language": "zh-TW",
+    "title": "比特幣突破七萬美元大關，現貨ETF單日淨流入創新高",
+    "summary": "機構資金持續湧入，貝萊德IBIT單日吸金逾十二億美元。",
+    "expected_label": "bullish",
+    "category": "etf_flows"
+  },
+  {
+    "id": "gs_27",
+    "language": "zh-TW",
+    "title": "聯準會點陣圖顯示年內再升息兩碼，風險資產全面下挫",
+    "summary": "鮑爾表示通膨仍過高，加密貨幣隨股市同步走弱。",
+    "expected_label": "bearish",
+    "category": "macro"
+  },
+  {
+    "id": "gs_28",
+    "language": "zh-TW",
+    "title": "微策略宣布再購入一萬兩千枚比特幣，價值七點八億美元",
+    "summary": "公司資產負債表上的比特幣持倉已超過二十二萬枚。",
+    "expected_label": "bullish",
+    "category": "corporate_treasury"
+  },
+  {
+    "id": "gs_29",
+    "language": "zh-TW",
+    "title": "大型交易所證實熱錢包遭駭，四千五百萬美元客戶資金被盜",
+    "summary": "平台已暫停提幣，安全團隊正調查漏洞來源。",
+    "expected_label": "bearish",
+    "category": "security"
+  },
+  {
+    "id": "gs_30",
+    "language": "zh-TW",
+    "title": "無懼聯準會鷹派訊號，比特幣強勢反彈重回六萬八千美元",
+    "summary": "儘管市場憂慮升息，比特幣於盤中迅速收復跌幅。",
+    "expected_label": "bullish",
+    "category": "negation"
+  },
+  {
+    "id": "gs_31",
+    "language": "zh-TW",
+    "title": "美國CPI年增率百分之三點四，符合市場預期",
+    "summary": "核心通膨維持百分之三點八，市場反應平淡。",
+    "expected_label": "neutral",
+    "category": "macro"
+  },
+  {
+    "id": "gs_32",
+    "language": "zh-TW",
+    "title": "以太幣突破三千八百美元關鍵阻力，分析師看好挑戰四千二百美元",
+    "summary": "成交量與資金費率同步上升，顯示多頭動能延續。",
+    "expected_label": "bullish",
+    "category": "price_action"
+  },
+  {
+    "id": "gs_33",
+    "language": "zh-TW",
+    "title": "比特幣跌破六萬美元，八億美元多頭部位遭清算",
+    "summary": "槓桿連環爆倉引發各大衍生品平台劇烈拋售。",
+    "expected_label": "bearish",
+    "category": "price_action"
+  },
+  {
+    "id": "gs_34",
+    "language": "zh-TW",
+    "title": "灰度GBTC單週流出三億美元，投資人轉向低費率ETF",
+    "summary": "費用差異導致資金連續第五週淨流出。",
+    "expected_label": "bearish",
+    "category": "etf_flows"
+  },
+  {
+    "id": "gs_35",
+    "language": "zh-TW",
+    "title": "分析師：量子電腦威脅被過度誇大，比特幣安全性依然穩固",
+    "summary": "研究指出實用量子攻擊ECDSA仍需數十年時間。",
+    "expected_label": "bullish",
+    "category": "negation"
+  },
+  {
+    "id": "gs_36",
+    "language": "zh-TW",
+    "title": "美國證交會正式批准現貨以太幣ETF，寫下歷史新頁",
+    "summary": "待最終S-1文件生效後，預計數週內開始交易。",
+    "expected_label": "bullish",
+    "category": "factual"
+  },
+  {
+    "id": "gs_37",
+    "language": "zh-TW",
+    "title": "特斯拉財報揭露已出售七成五比特幣持倉",
+    "summary": "公司表示為因應流動性需求，剩餘部位價值約二點一八億美元。",
+    "expected_label": "bearish",
+    "category": "corporate_treasury"
+  },
+  {
+    "id": "gs_38",
+    "language": "zh-TW",
+    "title": "比特幣全網算力創歷史新高，達每秒六百五十EH",
+    "summary": "挖礦難度連續第四個週期上調。",
+    "expected_label": "neutral",
+    "category": "factual"
+  },
+  {
+    "id": "gs_39",
+    "language": "zh-TW",
+    "title": "聯準會降息兩碼，加密貨幣受流動性預期激勵走揚",
+    "summary": "美元指數跌至三個月低點，風險資產全面上漲。",
+    "expected_label": "bullish",
+    "category": "macro"
+  },
+  {
+    "id": "gs_40",
+    "language": "zh-TW",
+    "title": "ETF獲准後比特幣未能站穩七萬美元，單週下跌百分之八",
+    "summary": "利多出盡引發獲利了結賣壓，市場情緒轉趨保守。",
+    "expected_label": "bearish",
+    "category": "negation"
+  },
+  {
+    "id": "gs_41",
+    "language": "zh-TW",
+    "title": "Coinbase第二季營收優於預期，交易量成長四成",
+    "summary": "零售交易活躍帶動盤後股價上漲百分之六。",
+    "expected_label": "bullish",
+    "category": "factual"
+  },
+  {
+    "id": "gs_42",
+    "language": "zh-TW",
+    "title": "Tether凍結與人口販運集團相關的二點二五億美元USDT",
+    "summary": "穩定幣發行商配合多國執法機關展開調查。",
+    "expected_label": "neutral",
+    "category": "security"
+  },
+  {
+    "id": "gs_43",
+    "language": "zh-TW",
+    "title": "比特幣市佔率跌破五成，山寨幣表現超越大盤",
+    "summary": "資金輪動至以太幣與Solana，市場情緒持續改善。",
+    "expected_label": "neutral",
+    "category": "price_action"
+  },
+  {
+    "id": "gs_44",
+    "language": "zh-TW",
+    "title": "香港證監會警告未持牌加密交易平台，呼籲投資人提高警覺",
+    "summary": "多家交易所未能在期限內完成牌照申請。",
+    "expected_label": "bearish",
+    "category": "macro"
+  },
+  {
+    "id": "gs_45",
+    "language": "zh-TW",
+    "title": "比特幣礦工投降，生產成本高於現貨價格",
+    "summary": "算力絲帶指標反轉，部分礦場已關機停產。",
+    "expected_label": "bearish",
+    "category": "price_action"
+  },
+  {
+    "id": "gs_46",
+    "language": "zh-TW",
+    "title": "貝萊德申請比特幣選擇權ETF，擴大機構參與管道",
+    "summary": "此申請緊隨現貨產品強勁需求之後提出。",
+    "expected_label": "bullish",
+    "category": "etf_flows"
+  },
+  {
+    "id": "gs_47",
+    "language": "zh-TW",
+    "title": "市場靜待聯準會決議，比特幣價格窄幅盤整",
+    "summary": "波動率壓縮至數週低點，投資人觀望FOMC聲明。",
+    "expected_label": "neutral",
+    "category": "macro"
+  },
+  {
+    "id": "gs_48",
+    "language": "zh-TW",
+    "title": "比特幣無視偏空CPI數據，穩守六萬五千美元上方",
+    "summary": "通膨數據高於預期，卻未能動搖加密市場信心。",
+    "expected_label": "bullish",
+    "category": "negation"
+  },
+  {
+    "id": "gs_49",
+    "language": "zh-TW",
+    "title": "Mt. Gox受託人開始向債權人償還九十億美元比特幣",
+    "summary": "分析師警告還款啟動後可能帶來賣壓。",
+    "expected_label": "bearish",
+    "category": "factual"
+  },
+  {
+    "id": "gs_50",
+    "language": "zh-TW",
+    "title": "Solana網路中斷四小時，驗證節點重啟區塊鏈",
+    "summary": "本季第二次停機，引發開發者對穩定性的疑慮。",
+    "expected_label": "bearish",
+    "category": "security"
+  }
+]

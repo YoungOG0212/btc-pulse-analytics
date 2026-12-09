@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import os
+
 from src.app import create_app
-from src.db import get_connection, init_db
+from src.db import ensure_seed_db, get_connection, init_db
 from src.scraper import run_full_scrape
 
 
 def main() -> None:
+    ensure_seed_db()
     init_db()
-    # Auto-bootstrap with live public data if database is empty
+    # Auto-bootstrap with live public data if database is still empty
     with get_connection() as conn:
         cnt = conn.execute("SELECT COUNT(*) FROM klines").fetchone()[0]
     if cnt == 0:

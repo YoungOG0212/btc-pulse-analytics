@@ -1,6 +1,7 @@
 -- 依 Fear & Greed 五個區間統計 BTC 當日報酬、隔日報酬、隔日勝率與日內振幅
+-- 僅採計已收盤的完整 UTC 日 K（排除尚未走完的當日 K 棒），並標註低樣本（n < 10）區間
 
-WITH daily_price AS (
+WITH closed_daily_price AS (
     SELECT
         open_date,
         open,
@@ -12,6 +13,7 @@ WITH daily_price AS (
         LEAD(close) OVER (ORDER BY open_time) AS next_close
     FROM klines
     WHERE interval = '1d'
+      AND (open_time + 86400000) <= CAST(strftime('%s', 'now') AS INTEGER) * 1000
 ),
 daily_returns AS (
     SELECT
@@ -28,13 +30,14 @@ daily_returns AS (
             WHEN fg.value <= 74 THEN '4. 貪婪 (56-74)'
             ELSE '5. 極度貪婪 (75-100)'
         END AS sentiment_regime
-    FROM daily_price p
+    FROM closed_daily_price p
     INNER JOIN fear_greed fg ON p.open_date = fg.record_date
     WHERE p.prev_close IS NOT NULL
 )
 SELECT
     sentiment_regime,
     COUNT(*) AS sample_days,
+    CASE WHEN COUNT(*) < 10 THEN 1 ELSE 0 END AS low_sample_flag,
     ROUND(AVG(fg_value), 1) AS avg_fg_index,
     ROUND(AVG(daily_return_pct), 3) AS avg_daily_return_pct,
     ROUND(AVG(next_day_return_pct), 3) AS avg_next_day_return_pct,

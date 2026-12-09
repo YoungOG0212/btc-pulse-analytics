@@ -11,15 +11,23 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 
 from src.analytics import (
     get_analytics_payload,
+    get_guardrails_payload,
     get_klines_from_db,
-    get_latest_context,
     get_overview_payload,
     get_sentiment_payload,
 )
-from src.db import SQL_QUERY_CATALOG, get_connection, init_db, load_sql_text, run_catalog_query, run_readonly_sql
-from src.guardrails import evaluate_marketing_guardrails
+from src.db import (
+    SQL_QUERY_CATALOG,
+    ensure_seed_db,
+    get_connection,
+    init_db,
+    load_sql_text,
+    run_catalog_query,
+    run_readonly_sql,
+)
 from src.indicators import build_technical_package
-from src.scraper import run_full_scrape
+from src.scraper import ScrapeBusyError, ScrapeCooldownError, run_full_scrape
+from src.sentiment_eval import evaluate_golden_set
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = PROJECT_ROOT / "web"
@@ -30,6 +38,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     app = Flask(__name__, static_folder=str(WEB_DIR), static_url_path="")
     app.config["JSON_AS_ASCII"] = False
     app.config["DB_PATH"] = db_path
+
+    # On cloud cold start (default DB path), hydrate immediately from bundled seed SQLite if empty.
+    if db_path is None:
+        ensure_seed_db()
     init_db(db_path)
 
     def _db() -> str | Path | None:
@@ -51,12 +63,14 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             klines_cnt = conn.execute("SELECT COUNT(*) FROM klines").fetchone()[0]
             posts_cnt = conn.execute("SELECT COUNT(*) FROM media_posts").fetchone()[0]
             fg_cnt = conn.execute("SELECT COUNT(*) FROM fear_greed").fetchone()[0]
+            fr_cnt = conn.execute("SELECT COUNT(*) FROM funding_rates").fetchone()[0]
         return jsonify({
             "status": "ok",
             "counts": {
                 "klines": klines_cnt,
                 "media_posts": posts_cnt,
                 "fear_greed": fg_cnt,
+                "funding_rates": fr_cnt,
             },
         })
 
@@ -117,38 +131,40 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         )
         return jsonify(payload)
 
+    @app.route("/api/sentiment/eval")
+    def api_sentiment_eval() -> Response:
+        result = evaluate_golden_set()
+        if result is None:
+            return jsonify({"error": "尚未找到黃金驗證集檔案。"}), 404
+        return jsonify(result)
+
     @app.route("/api/analytics")
     def api_analytics() -> Response:
         return jsonify(get_analytics_payload(db_path=_db()))
 
     @app.route("/api/guardrails", methods=["GET"])
     def api_guardrails_get() -> Response:
-        overview = get_overview_payload(db_path=_db())
-        return jsonify(overview["guardrails"])
+        policy_mode = request.args.get("policy_mode")
+        try:
+            payload = get_guardrails_payload(policy_mode=policy_mode, db_path=_db())
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(payload)
 
     @app.route("/api/guardrails/evaluate", methods=["POST"])
     def api_guardrails_evaluate() -> Response:
         body: dict[str, Any] = request.get_json(silent=True) or {}
-        candles_1d = get_klines_from_db("1d", limit=365, db_path=_db())
-        tech = build_technical_package(candles_1d, fib_mode="auto", fib_lookback=100)
-        ctx = get_latest_context(db_path=_db())
-        fg_val = ctx["fear_greed"]["value"] if ctx["fear_greed"] else None
-        fr_pct = ctx["funding_rate"]["funding_rate_pct"] if ctx["funding_rate"] else None
-        ms = ctx["media_summary"]
-
+        policy_mode = body.get("policy_mode")
+        thresholds = body.get("thresholds", body)
         try:
-            evaluated = evaluate_marketing_guardrails(
-                technical_summary=tech.get("summary", {}),
-                fear_greed_value=fg_val,
-                funding_rate_pct=fr_pct,
-                tw_avg_sentiment=ms.get("tw_avg_sentiment"),
-                global_avg_sentiment=ms.get("global_avg_sentiment"),
-                top_topic=ctx["top_topic"],
-                thresholds=body.get("thresholds", body),
+            payload = get_guardrails_payload(
+                thresholds=thresholds,
+                policy_mode=policy_mode,
+                db_path=_db(),
             )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
-        return jsonify(evaluated)
+        return jsonify(payload)
 
     @app.route("/api/sql-queries", methods=["GET"])
     def api_sql_queries_list() -> Response:
@@ -178,7 +194,15 @@ def create_app(db_path: str | Path | None = None) -> Flask:
 
     @app.route("/api/scrape/refresh", methods=["POST"])
     def api_scrape_refresh() -> Response:
-        summary = run_full_scrape(db_path=_db())
+        try:
+            summary = run_full_scrape(db_path=_db(), enforce_cooldown=True)
+        except ScrapeCooldownError as exc:
+            return jsonify({
+                "error": str(exc),
+                "retry_after_seconds": exc.remaining_seconds,
+            }), 429
+        except ScrapeBusyError as exc:
+            return jsonify({"error": str(exc)}), 409
         status_code = 200 if summary["status"] in ("success", "partial") else 502
         return jsonify(summary), status_code
 
@@ -219,7 +243,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         output = io.StringIO()
         output.write("\ufeff")
         fieldnames = result["columns"] or [
-            "sentiment_regime", "sample_days", "avg_fg_index",
+            "sentiment_regime", "sample_days", "low_sample_flag", "avg_fg_index",
             "avg_daily_return_pct", "avg_next_day_return_pct",
             "avg_intraday_range_pct", "next_day_win_rate_pct",
         ]

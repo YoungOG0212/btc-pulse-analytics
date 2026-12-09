@@ -3,7 +3,11 @@ __pycache__/
 *.pyc
 .pytest_cache/
 data/*.db
+!data/seed_btc_pulse.db
 data/*.db-journal
+data/*.db-wal
+data/*.db-shm
 output/*.csv
 .DS_Store
 Thumbs.db
+.ai/

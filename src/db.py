@@ -1,9 +1,10 @@
-"""SQLite 連線、建表與唯讀 SQL 執行封裝。"""
+"""SQLite 連線、種子初始化、建表與原生唯讀 SQL 安全執行封裝。"""
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import sqlite3
 import time
 from pathlib import Path
@@ -11,32 +12,33 @@ from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "btc_pulse.db"
+SEED_DB_PATH = PROJECT_ROOT / "data" / "seed_btc_pulse.db"
 SQL_DIR = PROJECT_ROOT / "sql"
 
 SQL_QUERY_CATALOG: list[dict[str, str]] = [
     {
         "id": "01_channel_sentiment_comparison",
         "filename": "01_channel_sentiment_comparison.sql",
-        "title": "各媒體與社群通路聲量與情緒對比",
-        "description": "比較台灣繁中媒體、國際加密媒體與科技社群的貼文量、聲量佔比（SOV）、平均情緒與多空結構。",
+        "title": "各媒體與社群通路聲量與情緒對比（近 7 日）",
+        "description": "以近 7 日滾動視窗比較台灣繁中媒體、國際加密媒體與科技社群的貼文量、聲量佔比（SOV）、平均情緒與多空結構。",
     },
     {
         "id": "02_topic_share_of_voice",
         "filename": "02_topic_share_of_voice.sql",
-        "title": "熱門議題聲量佔比（Topic SOV）與跨區覆蓋",
-        "description": "統計六大主題的聲量佔比、情緒強度，以及台媒／外媒／社群各自的報導分佈。",
+        "title": "熱門議題聲量佔比與台外媒群組內部比重差（近 7 日）",
+        "description": "使用視窗函數計算各主題在台媒與外媒／社群各自內部的佔比（Within-group SOV%）、百分點落差與相對倍數，排除來源篇數上限偏差。",
     },
     {
         "id": "03_regime_performance_matrix",
         "filename": "03_regime_performance_matrix.sql",
         "title": "恐慌貪婪情緒區間 × BTC 歷史報酬與波動矩陣",
-        "description": "使用 CTE 與 LAG/LEAD 視窗函數，檢視各情緒區間下 BTC 當日報酬、隔日勝率與日內振幅。",
+        "description": "排除尚未收盤的 UTC 當日日 K，使用 CTE 與 LAG/LEAD 視窗函數檢視各情緒區間下 BTC 當日報酬、隔日勝率與低樣本標記。",
     },
     {
         "id": "04_daily_sentiment_vs_price",
         "filename": "04_daily_sentiment_vs_price.sql",
-        "title": "每日價格、資金費率、恐慌指數與輿情對齊寬表",
-        "description": "整合日 K、合約資金費率、Fear & Greed 與媒體情緒（近 90 日），供相關性與領先滯後檢定使用。",
+        "title": "每日價格、資金費率、恐慌指數與輿情對齊寬表（近 180 日）",
+        "description": "排除未收盤日 K 並對齊近 180 天日線價格、合約資金費率、Fear & Greed 與媒體情緒，供 Spearman 相關性與紅綠燈回測使用。",
     },
 ]
 
@@ -44,6 +46,72 @@ _FORBIDDEN_SQL_PATTERN = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|PRAGMA|VACUUM)\b",
     re.IGNORECASE,
 )
+
+# SQLite authorizer action codes permitted for read-only analytical queries.
+_ALLOWED_AUTHORIZER_ACTIONS: frozenset[int] = frozenset({
+    sqlite3.SQLITE_SELECT,
+    sqlite3.SQLITE_READ,
+    sqlite3.SQLITE_FUNCTION,
+    getattr(sqlite3, "SQLITE_RECURSIVE", 33),
+})
+_BLOCKED_SQL_FUNCTIONS: frozenset[str] = frozenset({
+    "load_extension",
+})
+
+
+def _readonly_authorizer(
+    action: int,
+    arg1: str | None,
+    arg2: str | None,
+    dbname: str | None,
+    source: str | None,
+) -> int:
+    if action not in _ALLOWED_AUTHORIZER_ACTIONS:
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_FUNCTION and (arg2 or "").lower() in _BLOCKED_SQL_FUNCTIONS:
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
+def _strip_sql_comments_and_literals(sql_text: str) -> str:
+    """Replace SQL comments and single-quoted string literals with spaces for safe syntax checks."""
+    out: list[str] = []
+    i = 0
+    n = len(sql_text)
+    while i < n:
+        ch = sql_text[i]
+        nxt = sql_text[i + 1] if i + 1 < n else ""
+        # Single-line comment --
+        if ch == "-" and nxt == "-":
+            i += 2
+            while i < n and sql_text[i] != "\n":
+                i += 1
+            out.append(" ")
+            continue
+        # Block comment /* ... */
+        if ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (sql_text[i] == "*" and sql_text[i + 1] == "/"):
+                i += 1
+            i = min(n, i + 2)
+            out.append(" ")
+            continue
+        # Single-quoted string literal '...' (handles escaped '')
+        if ch == "'":
+            i += 1
+            while i < n:
+                if sql_text[i] == "'":
+                    if i + 1 < n and sql_text[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            out.append(" '' ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def get_db_path(db_path: str | Path | None = None) -> Path:
@@ -56,12 +124,58 @@ def get_db_path(db_path: str | Path | None = None) -> Path:
     return DEFAULT_DB_PATH
 
 
+def ensure_seed_db(db_path: str | Path | None = None) -> bool:
+    """Copy bundled seed_btc_pulse.db into place when starting on a fresh/ephemeral disk."""
+    target = get_db_path(db_path)
+    if not SEED_DB_PATH.exists():
+        return False
+    if target.resolve() == SEED_DB_PATH.resolve():
+        return False
+
+    needs_seed = not target.exists() or target.stat().st_size == 0
+    if not needs_seed:
+        try:
+            with sqlite3.connect(str(target), timeout=5.0) as conn:
+                row = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='klines'"
+                ).fetchone()
+                if not row:
+                    needs_seed = True
+                else:
+                    cnt = conn.execute("SELECT COUNT(*) FROM klines").fetchone()[0]
+                    needs_seed = cnt == 0
+        except sqlite3.Error:
+            needs_seed = True
+
+    if needs_seed:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SEED_DB_PATH, target)
+        return True
+    return False
+
+
 def get_connection(db_path: str | Path | None = None) -> sqlite3.Connection:
-    """Open a SQLite connection with row_factory set to sqlite3.Row."""
+    """Open a writable SQLite connection with WAL mode and busy_timeout enabled."""
     path = get_db_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+    conn = sqlite3.connect(str(path), timeout=15.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 15000;")
+    try:
+        conn.execute("PRAGMA journal_mode = WAL;")
+    except sqlite3.OperationalError:
+        pass
+    return conn
+
+
+def get_readonly_connection(db_path: str | Path | None = None) -> sqlite3.Connection:
+    """Open a true SQLite read-only connection (mode=ro + query_only + C-level authorizer)."""
+    path = get_db_path(db_path).resolve()
+    uri = f"file:{path.as_posix()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA query_only = ON;")
+    conn.set_authorizer(_readonly_authorizer)
     return conn
 
 
@@ -85,25 +199,21 @@ def load_sql_text(query_id: str) -> tuple[dict[str, str], str]:
 
 
 def validate_readonly_sql(sql_text: str) -> str:
-    """Ensure SQL text is strictly a single read-only SELECT / WITH statement."""
+    """Ensure SQL text is strictly a single read-only SELECT / WITH statement without false-blocking literals."""
     cleaned = sql_text.strip()
     if not cleaned:
         raise ValueError("SQL 語句不可為空。")
-    # 濾掉註解行再檢查開頭關鍵字
-    lines = [
-        line for line in cleaned.splitlines()
-        if not line.strip().startswith("--")
-    ]
-    effective = "\n".join(lines).strip()
-    if not effective:
+
+    stripped = _strip_sql_comments_and_literals(cleaned).strip()
+    if not stripped:
         raise ValueError("SQL 語句僅包含註解。")
-    # 只允許單一查詢，尾端分號可接受
-    body_without_trailing_semi = effective[:-1] if effective.endswith(";") else effective
+
+    body_without_trailing_semi = stripped[:-1].strip() if stripped.endswith(";") else stripped
     if ";" in body_without_trailing_semi:
         raise ValueError("僅允許執行單一唯讀查詢語句。")
-    if not re.match(r"^(SELECT|WITH)\b", effective, re.IGNORECASE):
+    if not re.match(r"^(SELECT|WITH)\b", body_without_trailing_semi, re.IGNORECASE):
         raise ValueError("僅允許執行 SELECT 或 WITH 開頭的唯讀查詢。")
-    if _FORBIDDEN_SQL_PATTERN.search(effective):
+    if _FORBIDDEN_SQL_PATTERN.search(body_without_trailing_semi):
         raise ValueError("偵測到非唯讀 SQL 關鍵字，已拒絕執行。")
     return cleaned
 
@@ -112,14 +222,31 @@ def run_readonly_sql(
     sql_text: str,
     db_path: str | Path | None = None,
     max_rows: int = 200,
+    timeout_seconds: float = 2.0,
 ) -> dict[str, Any]:
-    """Execute a validated read-only SQL query and return columns, rows, and timing."""
+    """Execute a validated read-only SQL query via native SQLite mode=ro + authorizer + timeout guard."""
     validated = validate_readonly_sql(sql_text)
     t0 = time.perf_counter()
-    with get_connection(db_path) as conn:
-        cursor = conn.execute(validated)
-        columns = [desc[0] for desc in cursor.description] if cursor.description else []
-        fetched = cursor.fetchmany(max_rows + 1)
+    deadline = time.monotonic() + max(0.1, float(timeout_seconds))
+
+    try:
+        with get_readonly_connection(db_path) as conn:
+            conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 5000)
+            cursor = conn.execute(validated)
+            columns = [desc[0] for desc in cursor.description] if cursor.description else []
+            fetched = cursor.fetchmany(max_rows + 1)
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if "interrupted" in msg:
+            raise ValueError(f"SQL 查詢執行逾時（超過 {timeout_seconds:g} 秒），已強制中止。") from exc
+        if "not authorized" in msg or "readonly" in msg:
+            raise ValueError("SQLite 原生唯讀保護已拒絕此操作。") from exc
+        raise
+    except sqlite3.DatabaseError as exc:
+        if "not authorized" in str(exc).lower():
+            raise ValueError("SQLite 原生唯讀保護已拒絕此操作。") from exc
+        raise
+
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     truncated = len(fetched) > max_rows
     rows = [dict(row) for row in fetched[:max_rows]]

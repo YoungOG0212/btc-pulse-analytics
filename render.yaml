@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: btc-pulse-analytics
+    runtime: docker
+    region: singapore
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: SCRAPE_COOLDOWN_SECONDS
+        value: "300"
+      - key: PYTHONUTF8
+        value: "1"
